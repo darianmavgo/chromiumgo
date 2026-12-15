@@ -1,0 +1,9 @@
+/chromiumgo
+/bin/
+/out.png
+/profile/
+.chromiumgo/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
