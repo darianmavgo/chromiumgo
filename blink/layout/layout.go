@@ -38,8 +38,10 @@ type Line struct {
 	Runs           []Run
 }
 
-// Run is text or an atomic image on a line.
+// Run is text or an atomic image on a line. Node is the text node or the
+// replaced element it came from.
 type Run struct {
+	Node       *dom.Node
 	Text       string
 	X, W       float64
 	Face       *skia.Face
@@ -336,6 +338,9 @@ func (e *engine) partition(n *dom.Node) []segment {
 			segs = append(segs, segment{block: c})
 			continue
 		}
+		if c.Type != dom.TypeElement && c.Type != dom.TypeText {
+			continue // comments and doctypes take no space
+		}
 		if c.Type == dom.TypeElement && e.style(c).Display == "none" {
 			continue
 		}
@@ -382,6 +387,7 @@ const (
 
 type atom struct {
 	kind    int
+	node    *dom.Node
 	text    string
 	st      *css.Style
 	img     image.Image
@@ -427,17 +433,17 @@ func (e *engine) wrapLines(nodes []*dom.Node, block *css.Style, x, y, maxW float
 				flush()
 				continue
 			}
-			cur.add(Run{Text: " ", X: 0, W: a.advance, Face: a.face, Color: a.st.Color}, a.advance, a.face, 0)
+			cur.add(Run{Node: a.node, Text: " ", X: 0, W: a.advance, Face: a.face, Color: a.st.Color}, a.advance, a.face, 0)
 		case atomWord:
 			if cur.width > 0 && cur.width+a.advance > limit {
 				flush()
 			}
-			cur.add(Run{Text: a.text, W: a.advance, Face: a.face, Color: a.st.Color}, a.advance, a.face, 0)
+			cur.add(Run{Node: a.node, Text: a.text, W: a.advance, Face: a.face, Color: a.st.Color}, a.advance, a.face, 0)
 		case atomImage:
 			if cur.width > 0 && cur.width+a.w > limit {
 				flush()
 			}
-			cur.add(Run{Img: a.img, W: a.w, ImgW: a.w, ImgH: a.h}, a.w, nil, a.h)
+			cur.add(Run{Node: a.node, Img: a.img, W: a.w, ImgW: a.w, ImgH: a.h}, a.w, nil, a.h)
 		}
 	}
 	flush()
@@ -546,7 +552,7 @@ func (e *engine) collectOne(n *dom.Node, out *[]atom) {
 	}
 	if n.Type == dom.TypeText {
 		st := e.style(n.Parent)
-		e.appendText(n.Text, st, out)
+		e.appendText(n, st, out)
 		return
 	}
 	if n.Type != dom.TypeElement {
@@ -578,7 +584,7 @@ func (e *engine) collectOne(n *dom.Node, out *[]atom) {
 			}
 			w, h = replacedSize(n, img, sw, sh, ws, hs)
 		}
-		*out = append(*out, atom{kind: atomImage, st: st, img: img, w: w, h: h})
+		*out = append(*out, atom{kind: atomImage, node: n, st: st, img: img, w: w, h: h})
 		return
 	}
 	for _, c := range n.Children {
@@ -586,7 +592,8 @@ func (e *engine) collectOne(n *dom.Node, out *[]atom) {
 	}
 }
 
-func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
+func (e *engine) appendText(n *dom.Node, st *css.Style, out *[]atom) {
+	text := n.Text
 	face := e.fonts.Face(st.FontFamily, st.FontSize, st.FontWeight, st.FontStyle == "italic")
 	if st.WhiteSpace == "pre" {
 		parts := strings.Split(text, "\n")
@@ -597,7 +604,7 @@ func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
 			if line == "" {
 				continue
 			}
-			*out = append(*out, atom{kind: atomWord, text: line, st: st, face: face, advance: face.Measure(line)})
+			*out = append(*out, atom{kind: atomWord, node: n, text: line, st: st, face: face, advance: face.Measure(line)})
 		}
 		return
 	}
@@ -607,7 +614,7 @@ func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
 			return
 		}
 		s := word.String()
-		*out = append(*out, atom{kind: atomWord, text: s, st: st, face: face, advance: face.Measure(s)})
+		*out = append(*out, atom{kind: atomWord, node: n, text: s, st: st, face: face, advance: face.Measure(s)})
 		word.Reset()
 	}
 	inSpace := false
@@ -619,7 +626,7 @@ func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
 		}
 		if inSpace {
 			sp := face.Measure(" ")
-			*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: sp})
+			*out = append(*out, atom{kind: atomSpace, node: n, text: " ", st: st, face: face, advance: sp})
 			inSpace = false
 		}
 		word.WriteRune(r)
@@ -627,6 +634,6 @@ func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
 	flush()
 	if inSpace {
 		sp := face.Measure(" ")
-		*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: sp})
+		*out = append(*out, atom{kind: atomSpace, node: n, text: " ", st: st, face: face, advance: sp})
 	}
 }

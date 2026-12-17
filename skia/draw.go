@@ -46,9 +46,8 @@ func fillPixels(dst *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
 		return
 	}
 	for y := y0; y < y1; y++ {
-		row := dst.Pix[y*dst.Stride:]
-		for x := x0; x < x1; x++ {
-			i := x * 4
+		row := dst.Pix[dst.PixOffset(x0, y):dst.PixOffset(x1, y)]
+		for i := 0; i < len(row); i += 4 {
 			if c.A == 255 {
 				row[i] = c.R
 				row[i+1] = c.G
@@ -56,44 +55,67 @@ func fillPixels(dst *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
 				row[i+3] = 255
 				continue
 			}
-			a := int(c.A)
-			inv := 255 - a
-			row[i] = uint8((int(c.R)*a + int(row[i])*inv) / 255)
-			row[i+1] = uint8((int(c.G)*a + int(row[i+1])*inv) / 255)
-			row[i+2] = uint8((int(c.B)*a + int(row[i+2])*inv) / 255)
-			row[i+3] = 255
+			blend(row[i:i+4], c)
 		}
 	}
 }
 
-// DrawImage scales src into r. Equal sizes are copied so canvas pixels stay exact.
-// Other sizes use bilinear filtering from golang.org/x/image/draw.
-func DrawImage(dst *image.NRGBA, r image.Rectangle, src image.Image) {
-	if dst == nil || src == nil {
+// blend composites c over the NRGBA pixel px (source-over).
+func blend(px []uint8, c color.NRGBA) {
+	sa := int(c.A)
+	if sa == 0 {
 		return
 	}
-	r = r.Intersect(dst.Bounds())
-	if r.Empty() {
+	da := int(px[3])
+	if sa == 255 || da == 0 {
+		px[0], px[1], px[2], px[3] = c.R, c.G, c.B, c.A
+		return
+	}
+	// Straight alpha: out_a = sa + da(1-sa); out_c = (c*sa + d*da*(1-sa)) / out_a.
+	inv := 255 - sa
+	oa := sa*255 + da*inv // scaled by 255
+	px[0] = uint8((int(c.R)*sa*255 + int(px[0])*da*inv + oa/2) / oa)
+	px[1] = uint8((int(c.G)*sa*255 + int(px[1])*da*inv + oa/2) / oa)
+	px[2] = uint8((int(c.B)*sa*255 + int(px[2])*da*inv + oa/2) / oa)
+	px[3] = uint8((oa + 127) / 255)
+}
+
+// DrawImage scales src into r, compositing over what is already there.
+// r is the image's full destination rectangle in dst's coordinates; only
+// the part inside dst.Bounds() is written, so a partly visible image keeps
+// its scale. Same-size NRGBA sources are copied pixel for pixel so canvas
+// colors stay exact. Other sizes use bilinear filtering from
+// golang.org/x/image/draw.
+func DrawImage(dst *image.NRGBA, r image.Rectangle, src image.Image) {
+	if dst == nil || src == nil || r.Empty() {
 		return
 	}
 	sb := src.Bounds()
 	if sb.Empty() {
 		return
 	}
+	vis := r.Intersect(dst.Bounds())
+	if vis.Empty() {
+		return
+	}
 	if sb.Dx() == r.Dx() && sb.Dy() == r.Dy() {
 		if sn, ok := src.(*image.NRGBA); ok {
-			for y := 0; y < r.Dy(); y++ {
-				copy(dst.Pix[(r.Min.Y+y)*dst.Stride+r.Min.X*4:(r.Min.Y+y)*dst.Stride+(r.Min.X+r.Dx())*4],
-					sn.Pix[(sb.Min.Y+y)*sn.Stride+sb.Min.X*4:(sb.Min.Y+y)*sn.Stride+(sb.Min.X+sb.Dx())*4])
+			for y := vis.Min.Y; y < vis.Max.Y; y++ {
+				sy := sb.Min.Y + y - r.Min.Y
+				sx := sb.Min.X + vis.Min.X - r.Min.X
+				srow := sn.Pix[sn.PixOffset(sx, sy) : sn.PixOffset(sx, sy)+vis.Dx()*4]
+				drow := dst.Pix[dst.PixOffset(vis.Min.X, y):dst.PixOffset(vis.Max.X, y)]
+				for i := 0; i < len(srow); i += 4 {
+					blend(drow[i:i+4], color.NRGBA{srow[i], srow[i+1], srow[i+2], srow[i+3]})
+				}
 			}
 			return
 		}
-		draw.Draw(dst, r, src, sb.Min, draw.Src)
+		draw.Draw(dst, vis, src, sb.Min.Add(vis.Min.Sub(r.Min)), draw.Over)
 		return
 	}
-	tmp := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-	xdraw.BiLinear.Scale(tmp, tmp.Bounds(), src, sb, draw.Src, nil)
-	draw.Draw(dst, r, tmp, image.Point{}, draw.Src)
+	// The scaler maps all of sb onto r and clips to dst's bounds itself.
+	xdraw.BiLinear.Scale(dst, r, src, sb, draw.Over, nil)
 }
 
 // DrawText draws s with its baseline at (x, baseline), matching GoFar's

@@ -120,3 +120,24 @@ func TestParseColor(t *testing.T) {
 		t.Fatalf("named %+v", c)
 	}
 }
+
+func TestNoScriptAndHiddenInUASheet(t *testing.T) {
+	doc, err := dom.ParseNoScript(`<body><noscript><p id="n">x</p></noscript><p id="h" hidden>y</p></body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := doc.First("noscript")
+	for _, c := range []struct {
+		scripting bool
+		want      string
+	}{{true, "none"}, {false, "inline"}} {
+		order := 0
+		styles := Apply(doc, Parse(UserAgentSheet(c.scripting), OriginUA, &order))
+		if got := styles[ns].Display; got != c.want {
+			t.Errorf("scripting=%v: noscript display %q want %q", c.scripting, got, c.want)
+		}
+		if got := styles[doc.ByID("h")].Display; got != "none" {
+			t.Errorf("[hidden] display %q", got)
+		}
+	}
+}

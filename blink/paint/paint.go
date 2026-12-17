@@ -11,15 +11,32 @@ import (
 	"github.com/darianmavgo/chromiumgo/skia"
 )
 
-// Paint rasterizes root. The image is at least minWidth CSS pixels wide
-// and tall enough for the border box, including overflow.
+// Paint rasterizes the whole document. The image is at least minWidth CSS
+// pixels wide and tall enough for the border box, including overflow.
 func Paint(root *layout.Box, minWidth float64) *image.NRGBA {
+	w, h := Extent(root, minWidth)
+	return PaintRect(root, image.Rect(0, 0, w, h))
+}
+
+// Extent is the document size in whole pixels: at least minWidth wide and
+// large enough for every box, line, and run.
+func Extent(root *layout.Box, minWidth float64) (int, int) {
 	w, h := 1.0, 1.0
 	if minWidth > w {
 		w = minWidth
 	}
 	extent(root, &w, &h)
-	dst := image.NewNRGBA(image.Rect(0, 0, int(math.Ceil(w)), int(math.Ceil(h))))
+	return int(math.Ceil(w)), int(math.Ceil(h))
+}
+
+// PaintRect paints only the document area r, such as the viewport at the
+// current scroll offset. The result's Bounds() is r, so its pixel (x, y) is
+// document point (x, y); everything outside r is clipped.
+func PaintRect(root *layout.Box, r image.Rectangle) *image.NRGBA {
+	if r.Empty() {
+		r = image.Rect(r.Min.X, r.Min.Y, r.Min.X+1, r.Min.Y+1)
+	}
+	dst := image.NewNRGBA(r)
 	skia.Fill(dst, dst.Bounds(), pageBackground(root))
 	paintBox(dst, root)
 	return dst
@@ -90,7 +107,11 @@ func paintBox(dst *image.NRGBA, b *layout.Box) {
 		y1 := y0 + int(math.Round(b.ContentH))
 		skia.DrawImage(dst, image.Rect(x0, y0, x1, y1), b.Image)
 	}
+	clip := dst.Bounds()
 	for _, ln := range b.Lines {
+		if ln.Y > float64(clip.Max.Y) || ln.Y+ln.H < float64(clip.Min.Y) {
+			continue
+		}
 		for _, r := range ln.Runs {
 			if r.Img != nil {
 				skia.DrawImage(dst, image.Rect(int(math.Floor(r.X)), int(math.Floor(ln.Y)), int(math.Ceil(r.X+r.ImgW)), int(math.Ceil(ln.Y+r.ImgH))), r.Img)

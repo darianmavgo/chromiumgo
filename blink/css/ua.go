@@ -8,6 +8,7 @@ html, body, div, p, h1, h2, h3, h4, h5, h6,
 ul, ol, li, section, article, header, footer, nav, main,
 blockquote, pre, figure, figcaption, hr { display: block; }
 head, style, script, link, meta, title, template { display: none; }
+[hidden] { display: none; }
 span, a, em, strong, b, i, code, small, label { display: inline; }
 img, canvas { display: inline-block; }
 h1 { font-size: 2em; font-weight: 700; margin: 0.67em 0; }
@@ -24,6 +25,20 @@ body { margin: 8px; }
 a[href] { color: #0000ee; }
 hr { border: 1px solid #808080; margin: 0.5em 0; }
 `
+
+// ScriptingSheet is added to the user-agent sheet when scripting is on:
+// <noscript> is hidden, as in Chromium's html.css. With scripting off the
+// document is parsed so that <noscript> holds live markup, which renders.
+const ScriptingSheet = `noscript { display: none !important; }`
+
+// UserAgentSheet is the user-agent sheet for a document with scripting on
+// or off.
+func UserAgentSheet(scripting bool) string {
+	if scripting {
+		return UserAgent + ScriptingSheet
+	}
+	return UserAgent
+}
 
 // ParseUserAgent parses UserAgent with a fresh declaration order.
 func ParseUserAgent() (rules []Rule, nextOrder int) {

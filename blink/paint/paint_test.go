@@ -65,3 +65,34 @@ func hasDarkText(img *image.NRGBA) bool {
 	}
 	return false
 }
+
+func TestPaintRectMatchesFullPaint(t *testing.T) {
+	doc, err := dom.ParseString(`<body style="margin:0">
+		<div style="height:300px;background:#102030"></div>
+		<p style="margin:0;color:#ffffff;background:#304050">scrolled text</p>
+		<div style="height:300px;background:#405060"></div>
+	</body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := css.Parse(css.UserAgent, css.OriginUA, &order)
+	root := layout.Layout(doc, css.Apply(doc, rules), nil, skia.NewFonts(), 200)
+	full := Paint(root, 200)
+	view := image.Rect(0, 290, 200, 340)
+	part := PaintRect(root, view)
+	if part.Bounds() != view {
+		t.Fatalf("bounds %v", part.Bounds())
+	}
+	for y := view.Min.Y; y < view.Max.Y; y++ {
+		for x := view.Min.X; x < view.Max.X; x++ {
+			if part.NRGBAAt(x, y) != full.NRGBAAt(x, y) {
+				t.Fatalf("pixel %d,%d: viewport %+v full %+v", x, y, part.NRGBAAt(x, y), full.NRGBAAt(x, y))
+			}
+		}
+	}
+	w, h := Extent(root, 50)
+	if w != 200 || h < 600 {
+		t.Fatalf("extent %d %d", w, h)
+	}
+}
