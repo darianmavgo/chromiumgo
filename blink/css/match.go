@@ -1,42 +1,70 @@
 package css
 
-import "github.com/darianmavgo/chromiumgo/blink/dom"
+import (
+	"strings"
+
+	"github.com/darianmavgo/chromiumgo/blink/dom"
+)
 
 // Match reports whether sel matches element n.
 func Match(sel Selector, n *dom.Node) bool {
-	if n == nil || n.Type != dom.TypeElement || len(sel.Parts) == 0 {
+	return len(sel.Parts) > 0 && matchFrom(sel, len(sel.Parts)-1, n)
+}
+
+// MatchAny reports whether any selector in the list matches n.
+func MatchAny(list []Selector, n *dom.Node) bool {
+	for _, s := range list {
+		if Match(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchFrom matches Parts[:i+1] with Parts[i] on n, backtracking over the
+// ancestors and siblings a loose combinator can reach.
+func matchFrom(sel Selector, i int, n *dom.Node) bool {
+	if !matchCompound(sel.Parts[i], n) {
 		return false
 	}
-	if !matchCompound(sel.Parts[len(sel.Parts)-1], n) {
-		return false
+	if i == 0 {
+		return true
 	}
-	cur := n
-	for i := len(sel.Parts) - 2; i >= 0; i-- {
-		comb := byte(' ')
-		if i < len(sel.Combs) {
-			comb = sel.Combs[i]
-		}
-		if comb == '>' {
-			p := cur.Parent
-			if !matchCompound(sel.Parts[i], p) {
-				return false
-			}
-			cur = p
-			continue
-		}
-		found := false
-		for p := cur.Parent; p != nil; p = p.Parent {
-			if matchCompound(sel.Parts[i], p) {
-				cur = p
-				found = true
-				break
+	switch sel.Combs[i-1] {
+	case '>':
+		return matchFrom(sel, i-1, n.Parent)
+	case '+':
+		return matchFrom(sel, i-1, prevElement(n))
+	case '~':
+		for p := prevElement(n); p != nil; p = prevElement(p) {
+			if matchFrom(sel, i-1, p) {
+				return true
 			}
 		}
-		if !found {
-			return false
+	default:
+		for p := n.Parent; p != nil; p = p.Parent {
+			if matchFrom(sel, i-1, p) {
+				return true
+			}
 		}
 	}
-	return true
+	return false
+}
+
+func prevElement(n *dom.Node) *dom.Node {
+	if n == nil || n.Parent == nil {
+		return nil
+	}
+	var prev *dom.Node
+	for _, c := range n.Parent.Children {
+		if c == n {
+			return prev
+		}
+		if c.Type == dom.TypeElement {
+			prev = c
+		}
+	}
+	return nil
 }
 
 func matchCompound(c Compound, n *dom.Node) bool {
@@ -50,15 +78,140 @@ func matchCompound(c Compound, n *dom.Node) bool {
 		return false
 	}
 	if len(c.Classes) > 0 {
-		have := map[string]struct{}{}
-		for _, cl := range n.Classes() {
-			have[cl] = struct{}{}
-		}
+		have := n.Classes()
 		for _, cl := range c.Classes {
-			if _, ok := have[cl]; !ok {
+			if !contains(have, cl) {
 				return false
 			}
 		}
 	}
+	for _, a := range c.Attrs {
+		if !matchAttr(a, n) {
+			return false
+		}
+	}
+	for _, p := range c.Pseudos {
+		if !matchPseudo(p, n) {
+			return false
+		}
+	}
 	return true
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func matchAttr(a AttrSel, n *dom.Node) bool {
+	if !n.HasAttr(a.Name) {
+		return false
+	}
+	got, want := n.Get(a.Name), a.Value
+	if a.FoldCase {
+		got, want = strings.ToLower(got), strings.ToLower(want)
+	}
+	switch a.Op {
+	case "":
+		return true
+	case "=":
+		return got == want
+	case "~=":
+		return want != "" && contains(strings.Fields(got), want)
+	case "|=":
+		return got == want || strings.HasPrefix(got, want+"-")
+	case "^=":
+		return want != "" && strings.HasPrefix(got, want)
+	case "$=":
+		return want != "" && strings.HasSuffix(got, want)
+	case "*=":
+		return want != "" && strings.Contains(got, want)
+	}
+	return false
+}
+
+func matchPseudo(p Pseudo, n *dom.Node) bool {
+	switch p.Name {
+	case "first-child":
+		return nth(n, 0, 1, false, false)
+	case "last-child":
+		return nth(n, 0, 1, false, true)
+	case "only-child":
+		return nth(n, 0, 1, false, false) && nth(n, 0, 1, false, true)
+	case "first-of-type":
+		return nth(n, 0, 1, true, false)
+	case "last-of-type":
+		return nth(n, 0, 1, true, true)
+	case "only-of-type":
+		return nth(n, 0, 1, true, false) && nth(n, 0, 1, true, true)
+	case "nth-child":
+		return nth(n, p.A, p.B, false, false)
+	case "nth-last-child":
+		return nth(n, p.A, p.B, false, true)
+	case "nth-of-type":
+		return nth(n, p.A, p.B, true, false)
+	case "nth-last-of-type":
+		return nth(n, p.A, p.B, true, true)
+	case "not":
+		return !MatchAny(p.Args, n)
+	case "is", "where":
+		return MatchAny(p.Args, n)
+	case "root":
+		return n.Parent != nil && n.Parent.Type == dom.TypeDocument
+	case "empty":
+		for _, c := range n.Children {
+			if c.Type == dom.TypeElement || c.Type == dom.TypeText && c.Text != "" {
+				return false
+			}
+		}
+		return true
+	case "link", "any-link":
+		return (n.Tag == "a" || n.Tag == "area") && n.HasAttr("href")
+	case "checked":
+		return n.Tag == "input" && n.HasAttr("checked") || n.Tag == "option" && n.HasAttr("selected")
+	case "disabled":
+		return isControl(n.Tag) && n.HasAttr("disabled")
+	case "enabled":
+		return isControl(n.Tag) && !n.HasAttr("disabled")
+	}
+	// :hover, :active, :focus, :visited, and :target parse but never match.
+	return false
+}
+
+func isControl(tag string) bool {
+	switch tag {
+	case "button", "input", "select", "textarea", "option", "optgroup", "fieldset":
+		return true
+	}
+	return false
+}
+
+// nth reports whether n's 1-based position among its siblings is a*k+b for
+// some k >= 0, counting only its own type and from the end when asked.
+func nth(n *dom.Node, a, b int, sameType, fromEnd bool) bool {
+	pos := 1
+	if n.Parent != nil {
+		total, at := 0, 0
+		for _, c := range n.Parent.Children {
+			if c.Type != dom.TypeElement || sameType && (c.Tag != n.Tag || c.NS != n.NS) {
+				continue
+			}
+			total++
+			if c == n {
+				at = total
+			}
+		}
+		pos = at
+		if fromEnd {
+			pos = total - at + 1
+		}
+	}
+	if a == 0 {
+		return pos == b
+	}
+	return (pos-b)%a == 0 && (pos-b)/a >= 0
 }

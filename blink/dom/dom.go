@@ -7,34 +7,45 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
-// Type discriminates nodes we keep. Comments and the doctype are dropped.
+// Type discriminates nodes.
 type Type int
 
 const (
 	TypeDocument Type = iota
 	TypeElement
 	TypeText
+	TypeComment
+	TypeDoctype
+	TypeFragment
 )
 
-// Node is an element, a text node, or the document.
+// Node is an element, character data, a doctype, a fragment, or the document.
 type Node struct {
-	Type     Type
-	Tag      string
-	Attr     map[string]string
+	Type Type
+	// Tag is the element's local name, or the doctype's name.
+	Tag string
+	// NS is "" for HTML elements, else "svg", "math", or a namespace URI.
+	NS   string
+	Attr map[string]string
+	// Text is the data of text and comment nodes.
 	Text     string
 	Parent   *Node
 	Children []*Node
+	// Content holds a <template>'s children, which are not in the tree.
+	Content *Node
+	// Owner is the document that created or adopted the node.
+	Owner *Node
+
+	attrOrder []string
 }
 
-// Parse reads an HTML document.
+// Parse reads an HTML document as a scripting-enabled browser would:
+// <noscript> contents stay unparsed.
 func Parse(r io.Reader) (*Node, error) {
-	root, err := html.Parse(r)
-	if err != nil {
-		return nil, err
-	}
-	return convert(nil, root), nil
+	return parse(r, true)
 }
 
 // ParseString parses an HTML document from s.
@@ -42,34 +53,76 @@ func ParseString(s string) (*Node, error) {
 	return Parse(strings.NewReader(s))
 }
 
-func convert(parent *Node, n *html.Node) *Node {
+// ParseNoScript parses s with scripting disabled, so <noscript> is live markup.
+func ParseNoScript(s string) (*Node, error) {
+	return parse(strings.NewReader(s), false)
+}
+
+func parse(r io.Reader, scripting bool) (*Node, error) {
+	root, err := html.ParseWithOptions(r, html.ParseOptionEnableScripting(scripting))
+	if err != nil {
+		return nil, err
+	}
+	doc := &Node{Type: TypeDocument}
+	convertChildren(doc, doc, root)
+	return doc, nil
+}
+
+// ParseFragment parses s as the innerHTML of context and returns a fragment.
+func ParseFragment(context *Node, s string) (*Node, error) {
+	tag := "body"
+	if context != nil && context.Type == TypeElement && context.NS == "" {
+		tag = context.Tag
+	}
+	nodes, err := html.ParseFragment(strings.NewReader(s), &html.Node{
+		Type: html.ElementNode, Data: tag, DataAtom: atom.Lookup([]byte(tag)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	doc := context.Document()
+	frag := &Node{Type: TypeFragment, Owner: doc}
+	for _, n := range nodes {
+		if c := convert(doc, frag, n); c != nil {
+			frag.Children = append(frag.Children, c)
+		}
+	}
+	return frag, nil
+}
+
+func convertChildren(doc, to *Node, n *html.Node) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if ch := convert(doc, to, c); ch != nil {
+			to.Children = append(to.Children, ch)
+		}
+	}
+}
+
+func convert(doc, parent *Node, n *html.Node) *Node {
 	switch n.Type {
-	case html.DocumentNode:
-		d := &Node{Type: TypeDocument, Parent: parent}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if ch := convert(d, c); ch != nil {
-				d.Children = append(d.Children, ch)
-			}
-		}
-		return d
 	case html.ElementNode:
-		el := &Node{
-			Type:   TypeElement,
-			Tag:    strings.ToLower(n.Data),
-			Attr:   map[string]string{},
-			Parent: parent,
-		}
+		el := NewElement(doc, strings.ToLower(n.Data))
+		el.NS = n.Namespace
+		el.Parent = parent
 		for _, a := range n.Attr {
-			el.Attr[strings.ToLower(a.Key)] = a.Val
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if ch := convert(el, c); ch != nil {
-				el.Children = append(el.Children, ch)
+			key := a.Key
+			if a.Namespace != "" {
+				key = a.Namespace + ":" + key
 			}
+			el.SetAttr(key, a.Val)
 		}
+		to := el
+		if el.Content != nil {
+			to = el.Content
+		}
+		convertChildren(doc, to, n)
 		return el
 	case html.TextNode:
-		return &Node{Type: TypeText, Text: n.Data, Parent: parent}
+		return &Node{Type: TypeText, Text: n.Data, Parent: parent, Owner: doc}
+	case html.CommentNode:
+		return &Node{Type: TypeComment, Text: n.Data, Parent: parent, Owner: doc}
+	case html.DoctypeNode:
+		return &Node{Type: TypeDoctype, Tag: n.Data, Parent: parent, Owner: doc}
 	default:
 		return nil
 	}
@@ -124,7 +177,7 @@ func (n *Node) First(tag string) *Node {
 	return nil
 }
 
-// TextContent concatenates descendant text.
+// TextContent concatenates descendant text. Comments contribute nothing.
 func (n *Node) TextContent() string {
 	if n == nil {
 		return ""
@@ -133,9 +186,11 @@ func (n *Node) TextContent() string {
 		return n.Text
 	}
 	var b strings.Builder
-	for _, c := range n.Children {
-		b.WriteString(c.TextContent())
-	}
+	n.Walk(func(c *Node) {
+		if c.Type == TypeText {
+			b.WriteString(c.Text)
+		}
+	})
 	return b.String()
 }
 

@@ -18,35 +18,6 @@ type Decl struct {
 	Order     int
 }
 
-// Compound is one simple-selector sequence (tag, id, classes).
-type Compound struct {
-	Tag     string
-	ID      string
-	Classes []string
-}
-
-// Selector is a compound list. Combs[i] joins Parts[i] and Parts[i+1]
-// and is either ' ' (descendant) or '>'.
-type Selector struct {
-	Parts []Compound
-	Combs []byte
-}
-
-// Spec is the (id, class, type) specificity.
-func (s Selector) Spec() [3]int {
-	var spec [3]int
-	for _, c := range s.Parts {
-		if c.ID != "" {
-			spec[0]++
-		}
-		spec[1] += len(c.Classes)
-		if c.Tag != "" && c.Tag != "*" {
-			spec[2]++
-		}
-	}
-	return spec
-}
-
 // Rule is one selector plus its longhands.
 type Rule struct {
 	Sel    Selector
@@ -56,7 +27,7 @@ type Rule struct {
 }
 
 // Parse parses a stylesheet. Unknown at-rules and selectors outside the
-// supported subset (type, class, id, universal, descendant, child) are skipped.
+// supported subset (see selector.go) are skipped.
 // order is incremented for every emitted longhand so later declarations win.
 func Parse(cssText string, origin Origin, order *int) []Rule {
 	if order == nil {
@@ -160,111 +131,6 @@ func stripComments(s string) string {
 	}
 	return b.String()
 }
-
-func parseSelectorList(s string) []Selector {
-	var out []Selector
-	for _, part := range strings.Split(s, ",") {
-		sel, err := parseSelector(part)
-		if err != nil {
-			continue
-		}
-		out = append(out, sel)
-	}
-	return out
-}
-
-func parseSelector(s string) (Selector, error) {
-	var sel Selector
-	var cur Compound
-	have := false
-	pending := byte(0)
-	flush := func() {
-		if !have {
-			return
-		}
-		if len(sel.Parts) > 0 {
-			comb := pending
-			if comb == 0 {
-				comb = ' '
-			}
-			sel.Combs = append(sel.Combs, comb)
-		}
-		sel.Parts = append(sel.Parts, cur)
-		cur = Compound{}
-		have = false
-		pending = 0
-	}
-	for i := 0; i < len(s); {
-		switch s[i] {
-		case ' ', '\t', '\n', '\r', '\f':
-			if have {
-				flush()
-				pending = ' '
-			}
-			i++
-		case '>':
-			if have {
-				flush()
-			}
-			if len(sel.Parts) == 0 {
-				return Selector{}, errSel
-			}
-			pending = '>'
-			i++
-		case '*':
-			if cur.Tag != "" {
-				return Selector{}, errSel
-			}
-			cur.Tag = "*"
-			have = true
-			i++
-		case '#':
-			id, n := ident(s[i+1:])
-			if id == "" {
-				return Selector{}, errSel
-			}
-			if cur.ID != "" {
-				return Selector{}, errSel
-			}
-			cur.ID = id
-			have = true
-			i += 1 + n
-		case '.':
-			cl, n := ident(s[i+1:])
-			if cl == "" {
-				return Selector{}, errSel
-			}
-			cur.Classes = append(cur.Classes, cl)
-			have = true
-			i += 1 + n
-		case ':', '[', '+', '~':
-			return Selector{}, errSel
-		default:
-			if isIdentStart(s[i]) {
-				id, n := ident(s[i:])
-				if cur.Tag != "" || id == "" {
-					return Selector{}, errSel
-				}
-				cur.Tag = strings.ToLower(id)
-				have = true
-				i += n
-				continue
-			}
-			return Selector{}, errSel
-		}
-	}
-	flush()
-	if len(sel.Parts) == 0 {
-		return Selector{}, errSel
-	}
-	return sel, nil
-}
-
-type selError string
-
-func (e selError) Error() string { return string(e) }
-
-const errSel = selError("selector")
 
 func parseDecls(s string, order *int) []Decl {
 	var out []Decl
@@ -492,3 +358,12 @@ func isIdentStart(c byte) bool {
 func isSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
+
+// Inline returns the declarations of a style attribute, expanded to longhands.
+func Inline(style string) []Decl {
+	n := 0
+	return parseDecls(style, &n)
+}
+
+// SplitDecls splits a declaration list on top-level semicolons.
+func SplitDecls(s string) []string { return splitSemi(s) }

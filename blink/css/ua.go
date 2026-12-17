@@ -7,7 +7,7 @@ const UserAgent = `
 html, body, div, p, h1, h2, h3, h4, h5, h6,
 ul, ol, li, section, article, header, footer, nav, main,
 blockquote, pre, figure, figcaption, hr { display: block; }
-head, style, script, link, meta, title { display: none; }
+head, style, script, link, meta, title, template { display: none; }
 span, a, em, strong, b, i, code, small, label { display: inline; }
 img, canvas { display: inline-block; }
 h1 { font-size: 2em; font-weight: 700; margin: 0.67em 0; }
@@ -21,7 +21,7 @@ pre { font-family: monospace; white-space: pre; margin: 1em 0; }
 code { font-family: monospace; }
 b, strong { font-weight: 700; }
 body { margin: 8px; }
-a { color: #0000ee; }
+a[href] { color: #0000ee; }
 hr { border: 1px solid #808080; margin: 0.5em 0; }
 `
 
