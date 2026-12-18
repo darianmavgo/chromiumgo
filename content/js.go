@@ -434,7 +434,38 @@ func (p *Page) hostCall(a []any) (any, error) {
 		if len(a) > 1 {
 			n := p.JSDOM.Node(toIntAny(a[1]))
 			if isExecutableScript(n) {
-				p.executeScriptNode(p.ctxOrBG(), n, "dynamic-script")
+				srcAttr := strings.TrimSpace(n.Get("src"))
+				if srcAttr == "" {
+					p.executeScriptNode(p.ctxOrBG(), n, "dynamic-script")
+				} else if !p.skipExternalScripts {
+					id := p.JSDOM.ID(n)
+					_, _ = p.Runtime.Call("__markStarted", id)
+					ctx := p.ctxOrBG()
+					base := p.Base
+					fetcher := p.fetcher
+					p.Runtime.Begin()
+					go func() {
+						b, err := readRef(ctx, base, srcAttr, fetcher)
+						p.Runtime.Post(func() {
+							defer p.Runtime.Done()
+							if err != nil {
+								p.Warnings = append(p.Warnings, fmt.Sprintf("script %s: %v", srcAttr, err))
+								_, _ = p.Runtime.Call("__loaded", id, false)
+								return
+							}
+							code := string(b)
+							if strings.TrimSpace(code) != "" {
+								p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
+								p.ScriptsRun++
+								if eerr := p.Runtime.Eval(code, srcAttr); eerr != nil {
+									p.Warnings = append(p.Warnings, fmt.Sprintf("script-err(%s): %v", srcAttr, eerr))
+								}
+								p.Runtime.Eval(`globalThis.__currentScript = null; void 0;`, "")
+							}
+							_, _ = p.Runtime.Call("__loaded", id, true)
+						})
+					}()
+				}
 			}
 		}
 		return nil, nil

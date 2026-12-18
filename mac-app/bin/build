@@ -9,7 +9,11 @@ config=${CONFIG:-release}
 arch=$(uname -m)
 [ "$arch" = x86_64 ] && goarch=amd64 || goarch=arm64
 
-(cd "$repo" && CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -trimpath -o "bin/darwin-$goarch/chromiumgo-engine" ./cmd/chromiumgo-engine)
+commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo dev)
+if ! git -C "$repo" diff --quiet 2>/dev/null; then
+  commit="${commit}+"
+fi
+(cd "$repo" && CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -trimpath -ldflags "-X github.com/darianmavgo/chromiumgo/browser.BuildCommit=$commit" -o "bin/darwin-$goarch/chromiumgo-engine" ./cmd/chromiumgo-engine)
 (cd "$here" && swift build -c "$config" --product ChromiumGo)
 
 app="$here/build/ChromiumGo.app"

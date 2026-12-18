@@ -88,6 +88,7 @@ public struct BrowserState: Codable, Sendable, Equatable {
     public var viewportW: Int
     public var viewportH: Int
     public var scale: Double
+    public var buildCommit: String?
 
     enum CodingKeys: String, CodingKey {
         case tabs
@@ -97,6 +98,7 @@ public struct BrowserState: Codable, Sendable, Equatable {
         case viewportW = "viewport_w"
         case viewportH = "viewport_h"
         case scale
+        case buildCommit = "build_commit"
     }
 
     public var activeTab: TabInfo? {

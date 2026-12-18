@@ -19,6 +19,7 @@ public final class BrowserStore {
     public var pageScale: Double = 2.0
     public var errorBanner: String?
     public var connected: Bool = false
+    public var buildCommit: String = ""
 
     private var client: UILinkClient?
     private var lastFrameSeq: UInt64 = 0
@@ -42,10 +43,11 @@ public final class BrowserStore {
     }
 
     public var windowTitle: String {
+        let suffix = buildCommit.isEmpty ? "ChromiumGo" : "ChromiumGo [\(buildCommit)]"
         if let t = activeTab, !t.title.isEmpty {
-            return "\(t.title) — ChromiumGo"
+            return "\(t.title) — \(suffix)"
         }
-        return "ChromiumGo"
+        return suffix
     }
 
     public func start(initialURL: String = "", width: Int = 1200, height: Int = 760, scale: Double = 2.0) {
@@ -116,6 +118,9 @@ public final class BrowserStore {
         hoverURL = state.hoverURL ?? ""
         cursorKind = state.cursor
         pageScale = state.scale
+        if let c = state.buildCommit, !c.isEmpty {
+            buildCommit = c
+        }
         if !isEditingOmnibox, let active = state.activeTab {
             omniboxText = active.url
         }

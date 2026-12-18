@@ -231,6 +231,19 @@ struct BrowserWindowView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(omniboxFocused ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: omniboxFocused ? 2 : 1)
             )
+
+            if !store.buildCommit.isEmpty {
+                Text(store.buildCommit)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .help("ChromiumGo build commit")
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

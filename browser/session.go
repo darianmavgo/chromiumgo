@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -39,6 +40,39 @@ type StateSnapshot struct {
 	ViewportW   int       `json:"viewport_w"`
 	ViewportH   int       `json:"viewport_h"`
 	Scale       float64   `json:"scale"`
+	BuildCommit string    `json:"build_commit,omitempty"`
+}
+
+// BuildCommit can be overridden at link time via:
+//   -ldflags "-X github.com/darianmavgo/chromiumgo/browser.BuildCommit=<sha>"
+// When unset, currentBuildCommit falls back to Go's embedded VCS revision.
+var BuildCommit string
+
+func currentBuildCommit() string {
+	if BuildCommit != "" {
+		return BuildCommit
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	var rev string
+	var dirty bool
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if rev != "" && dirty {
+		rev += "+"
+	}
+	return rev
 }
 
 // TabLoadResult is an async page load completion belonging to a specific tab.
@@ -1364,6 +1398,7 @@ func (s *Session) Snapshot() StateSnapshot {
 		ViewportW:   s.cssW,
 		ViewportH:   s.cssH,
 		Scale:       s.scale,
+		BuildCommit: currentBuildCommit(),
 	}
 }
 
