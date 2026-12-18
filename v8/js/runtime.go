@@ -97,6 +97,7 @@ func New(opt Options) (*Runtime, error) {
 		r.console = func(string, string) {}
 	}
 	vm.SetMaxStackSize(8 << 20)
+	r.vm.SetMaxStackSize(1 << 20)
 	r.registerCore()
 	r.initWasmHost()
 	r.initCryptoHost()

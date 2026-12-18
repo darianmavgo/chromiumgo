@@ -27,8 +27,8 @@ func TestResolveUserAgentPresetsAndCustom(t *testing.T) {
 		}
 	}
 
-	if got := ResolveUserAgent("default"); got != ChromiumGoUserAgent {
-		t.Errorf("default = %q, want %q", got, ChromiumGoUserAgent)
+	if got := ResolveUserAgent("default"); got != SafariUserAgent {
+		t.Errorf("default = %q, want %q", got, SafariUserAgent)
 	}
 	if got := ResolveUserAgent("mobile"); !strings.Contains(got, "iPhone") {
 		t.Errorf("mobile alias = %q, expected iPhone UA", got)

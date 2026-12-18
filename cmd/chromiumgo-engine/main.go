@@ -65,8 +65,7 @@ func main() {
 	if strings.TrimSpace(*userAgent) != "" {
 		prof.Fetcher.SetUserAgent(*userAgent)
 	} else if ua := prof.Fetcher.GetUserAgent(); ua == "" || ua == fetch.DefaultUserAgent {
-		// Use a standard Mozilla/5.0 User-Agent that honestly identifies ChromiumGo.
-		prof.Fetcher.SetUserAgent(fetch.ChromiumGoUserAgent)
+		prof.Fetcher.SetUserAgent(fetch.SafariUserAgent)
 	}
 
 	sockPath := *devtoolsSock

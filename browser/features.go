@@ -288,7 +288,7 @@ func (s *Session) ToggleAdBlock() bool {
 // UserAgent returns the effective User-Agent reported to servers by this Session.
 func (s *Session) UserAgent() string {
 	if s.fetcher == nil {
-		return fetch.ChromiumGoUserAgent
+		return fetch.SafariUserAgent
 	}
 	return s.fetcher.GetUserAgent()
 }
@@ -303,7 +303,7 @@ func (s *Session) SetUserAgent(ua string) string {
 	reset := trimmed == "" || strings.EqualFold(trimmed, "default")
 	var resolved string
 	if reset {
-		resolved = fetch.ChromiumGoUserAgent
+		resolved = fetch.SafariUserAgent
 		if s.store != nil {
 			_ = s.store.Delete(s.ctx, "user_agent")
 		}

@@ -2,8 +2,11 @@ package fetch
 
 import "strings"
 
-// ChromiumGoUserAgent is the standard browser User-Agent string used by
+// SafariUserAgent is the default browser User-Agent string used by
 // ChromiumGo's interactive engine when no custom User-Agent is configured.
+const SafariUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+// ChromiumGoUserAgent is the ChromiumGo-branded User-Agent preset.
 const ChromiumGoUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ChromiumGo/0.1"
 
 // UserAgentPreset is a named, well-known User-Agent string that users can
@@ -16,8 +19,13 @@ type UserAgentPreset struct {
 
 var builtinUserAgentPresets = []UserAgentPreset{
 	{
+		ID:    "safari",
+		Label: "Safari (macOS, Default)",
+		Value: SafariUserAgent,
+	},
+	{
 		ID:    "chromiumgo",
-		Label: "ChromiumGo (Default)",
+		Label: "ChromiumGo",
 		Value: ChromiumGoUserAgent,
 	},
 	{
@@ -29,11 +37,6 @@ var builtinUserAgentPresets = []UserAgentPreset{
 		ID:    "chrome-linux",
 		Label: "Chrome (Linux)",
 		Value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-	},
-	{
-		ID:    "safari",
-		Label: "Safari (macOS)",
-		Value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
 	},
 	{
 		ID:    "firefox",
@@ -65,7 +68,7 @@ func ResolveUserAgent(input string) string {
 	lower := strings.ToLower(s)
 	switch lower {
 	case "default":
-		return ChromiumGoUserAgent
+		return SafariUserAgent
 	case "minimal":
 		return DefaultUserAgent
 	case "chrome-mac", "chrome-macos":

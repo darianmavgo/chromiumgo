@@ -118,8 +118,8 @@ func TestFindBookmarksAutofillReaderDarkAndAdBlock(t *testing.T) {
 	if got := s.SetUserAgent("CustomUA/1.0"); got != "CustomUA/1.0" {
 		t.Fatalf("SetUserAgent(custom) = %q, want CustomUA/1.0", got)
 	}
-	if got := s.SetUserAgent("default"); got != fetch.ChromiumGoUserAgent {
-		t.Fatalf("SetUserAgent(default) = %q, want %q", got, fetch.ChromiumGoUserAgent)
+	if got := s.SetUserAgent("default"); got != fetch.SafariUserAgent {
+		t.Fatalf("SetUserAgent(default) = %q, want %q", got, fetch.SafariUserAgent)
 	}
 	if _, ok, _ := st.Get(ctx, "user_agent"); ok {
 		t.Fatal("expected stored user_agent deleted after reset to default")

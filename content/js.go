@@ -734,7 +734,7 @@ func (p *Page) hostCall(a []any) (any, error) {
 				return ua, nil
 			}
 		}
-		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ChromiumGo/0.1", nil
+		return fetch.SafariUserAgent, nil
 	case "referrer":
 		return "", nil
 	case "cookie":
