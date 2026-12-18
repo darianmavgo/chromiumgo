@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" width="144" alt="ChromiumGo" />
+</p>
+
 # chromiumgo
 
 A pure-Go web browser engine shaped like Chromium's process, small enough to grow. This is the first milestone: it fetches a page, builds a DOM, cascades a useful slice of CSS, lays out blocks and inline text, and rasterizes a PNG. WebAssembly modules draw into `<canvas>` through [wazero](https://github.com/tetratelabs/wazero). Profiles (settings, files, and the HTTP cache) live in one CGO-free SQLite database.

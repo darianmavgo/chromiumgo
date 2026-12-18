@@ -8,6 +8,8 @@
     <string>ChromiumGo</string>
     <key>CFBundleExecutable</key>
     <string>ChromiumGo</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.darianmavgo.chromiumgo</string>
     <key>CFBundleInfoDictionaryVersion</key>

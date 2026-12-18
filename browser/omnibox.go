@@ -2,6 +2,8 @@ package browser
 
 import (
 	"context"
+	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -14,6 +16,11 @@ import (
 
 	"github.com/darianmavgo/chromiumgo/store"
 )
+
+//go:embed logo.png
+var brandLogoPNG []byte
+
+var brandLogoDataURI = "data:image/png;base64," + base64.StdEncoding.EncodeToString(brandLogoPNG)
 
 // DefaultSearchTemplate is the search engine URL template (%s is replaced by
 // the URL-escaped query) used when omnibox input is not a URL or local path.
@@ -218,23 +225,28 @@ func buildBuiltinHTML(u string, hist []HistoryRecord) (string, bool) {
 		return fmt.Sprintf(`<!doctype html><html><head><title>New Tab</title><style>
 body { font-family: sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 48px 32px; }
 .wrap { max-width: 780px; margin: 0 auto; }
-h1 { font-size: 32px; color: #f8fafc; margin: 0 0 8px 0; }
-.sub { color: #94a3b8; margin: 0 0 28px 0; font-size: 15px; }
+.hero { display: flex; align-items: center; gap: 20px; margin: 0 0 28px 0; }
+.logo { width: 104px; height: 104px; display: block; }
+h1 { font-size: 32px; color: #f8fafc; margin: 0 0 6px 0; }
+.sub { color: #94a3b8; margin: 0; font-size: 15px; }
 h2 { font-size: 15px; color: #94a3b8; margin: 24px 0 12px 0; }
-.pills { display: flex; gap: 10px; margin-bottom: 24px; }
-.pill { display: inline-block; padding: 8px 14px; background: #1e293b; color: #7dd3fc; border: 1px solid #334155; }
-.card { display: block; padding: 12px 14px; margin: 0 0 8px 0; background: #1e293b; border: 1px solid #334155; }
+.pills { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; }
+.pill { display: inline-block; padding: 8px 14px; background: #1e293b; color: #7dd3fc; border: 1px solid #334155; border-radius: 6px; }
+.card { display: block; padding: 12px 14px; margin: 0 0 8px 0; background: #1e293b; border: 1px solid #334155; border-radius: 6px; }
 .card a { color: #93c5fd; font-weight: bold; }
 .url { color: #94a3b8; font-size: 12px; margin-top: 4px; }
 .muted { color: #64748b; }
 </style></head><body><div class="wrap">
-<h1>ChromiumGo</h1>
-<p class="sub">Pure-Go browser engine + native macOS UI over GoDeep-style AF_UNIX UILink IPC.</p>
+<div class="hero">
+<img class="logo" src="%s" width="104" height="104" alt="ChromiumGo">
+<div><h1>ChromiumGo</h1>
+<p class="sub">Pure-Go browser engine + native macOS UI over GoDeep-style AF_UNIX UILink IPC.</p></div>
+</div>
 <h2>Quick Launch</h2>
 <div class="pills">%s</div>
 <h2>Recent History</h2>
 %s
-</div></body></html>`, links.String(), recent.String()), true
+</div></body></html>`, brandLogoDataURI, links.String(), recent.String()), true
 
 	case URLHistory:
 		var rows strings.Builder
@@ -258,16 +270,26 @@ h1 { font-size: 24px; margin: 0 0 16px 0; }
 </style></head><body><h1>Browsing History</h1>%s</body></html>`, rows.String()), true
 
 	case URLAbout:
-		return `<!doctype html><html><head><title>About ChromiumGo</title><style>
+		commitLine := ""
+		if c := currentBuildCommit(); c != "" {
+			commitLine = fmt.Sprintf(`<p class="meta">Build commit: <code>%s</code></p>`, html.EscapeString(c))
+		}
+		return fmt.Sprintf(`<!doctype html><html><head><title>About ChromiumGo</title><style>
 body { font-family: sans-serif; background: #f8fafc; color: #0f172a; margin: 36px; }
-.box { max-width: 680px; background: #ffffff; padding: 24px; border: 1px solid #cbd5e1; }
-h1 { margin: 0 0 8px 0; }
-code { background: #f1f5f9; padding: 2px 4px; }
+.box { max-width: 680px; background: #ffffff; padding: 24px; border: 1px solid #cbd5e1; border-radius: 10px; }
+.hero { display: flex; align-items: center; gap: 18px; margin-bottom: 14px; }
+.logo { width: 88px; height: 88px; display: block; }
+h1 { margin: 0 0 4px 0; }
+.meta { color: #475569; font-size: 13px; margin: 4px 0 0 0; }
+code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; }
 </style></head><body><div class="box">
-<h1>ChromiumGo</h1>
+<div class="hero">
+<img class="logo" src="%s" width="88" height="88" alt="ChromiumGo">
+<div><h1>ChromiumGo</h1>%s</div>
+</div>
 <p>Pure-Go browser engine (<code>CGO_ENABLED=0</code>) with QuickJS ES2023, wazero WebAssembly, Blink-shaped DOM/CSS/Layout/Paint, SQLite profile/cache, and GoDeep-style <code>AF_UNIX</code> UILink IPC to a native macOS SwiftUI/AppKit shell.</p>
 <p><a href="chromiumgo://newtab">New Tab</a> · <a href="chromiumgo://history">History</a></p>
-</div></body></html>`, true
+</div></body></html>`, brandLogoDataURI, commitLine), true
 	}
 	return "", false
 }

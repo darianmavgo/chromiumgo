@@ -58,11 +58,46 @@ struct ChromiumGoApp: App {
 }
 
 @MainActor
+enum BrandAssets {
+    static let appIcon: NSImage? = loadImage(named: "AppIcon", ext: "icns") ?? loadImage(named: "logo", ext: "png")
+    static let logo: NSImage? = loadImage(named: "logo", ext: "png") ?? loadImage(named: "AppIcon", ext: "icns")
+
+    private static func loadImage(named name: String, ext: String) -> NSImage? {
+        if let url = Bundle.main.url(forResource: name, withExtension: ext),
+           let img = NSImage(contentsOf: url) {
+            return img
+        }
+        let fileName = "\(name).\(ext)"
+        let fm = FileManager.default
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        var candidates: [URL] = [
+            cwd.appendingPathComponent("mac-app/Resources/\(fileName)"),
+            cwd.appendingPathComponent("Resources/\(fileName)"),
+        ]
+        var dir = Bundle.main.bundleURL
+        for _ in 0..<5 {
+            candidates.append(dir.appendingPathComponent("Resources/\(fileName)"))
+            candidates.append(dir.appendingPathComponent("mac-app/Resources/\(fileName)"))
+            dir.deleteLastPathComponent()
+        }
+        for url in candidates where fm.fileExists(atPath: url.path) {
+            if let img = NSImage(contentsOf: url) {
+                return img
+            }
+        }
+        return nil
+    }
+}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: BrowserStore?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        if let icon = BrandAssets.appIcon {
+            NSApp.applicationIconImage = icon
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 

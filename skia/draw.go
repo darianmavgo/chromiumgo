@@ -122,17 +122,26 @@ func DrawImageStyled(dst *image.NRGBA, r image.Rectangle, src image.Image, radiu
 		radius = maxR
 	}
 
+	isOpaque := false
+	if op, ok := src.(interface{ Opaque() bool }); ok {
+		isOpaque = op.Opaque()
+	}
+
 	if radius <= 0.5 {
 		if !cover && sb.Dx() == r.Dx() && sb.Dy() == r.Dy() {
 			sp := sb.Min.Add(vis.Min.Sub(r.Min))
-			if sn, ok := src.(*image.NRGBA); ok {
-				for y := 0; y < vis.Dy(); y++ {
-					copy(dst.Pix[dst.PixOffset(vis.Min.X, vis.Min.Y+y):dst.PixOffset(vis.Max.X, vis.Min.Y+y)],
-						sn.Pix[sn.PixOffset(sp.X, sp.Y+y):sn.PixOffset(sp.X+vis.Dx(), sp.Y+y)])
+			if isOpaque {
+				if sn, ok := src.(*image.NRGBA); ok {
+					for y := 0; y < vis.Dy(); y++ {
+						copy(dst.Pix[dst.PixOffset(vis.Min.X, vis.Min.Y+y):dst.PixOffset(vis.Max.X, vis.Min.Y+y)],
+							sn.Pix[sn.PixOffset(sp.X, sp.Y+y):sn.PixOffset(sp.X+vis.Dx(), sp.Y+y)])
+					}
+					return
 				}
+				draw.Draw(dst, vis, src, sp, draw.Src)
 				return
 			}
-			draw.Draw(dst, vis, src, sp, draw.Src)
+			draw.Draw(dst, vis, src, sp, draw.Over)
 			return
 		}
 		scaleX := float64(r.Dx()) / sw
@@ -141,7 +150,11 @@ func DrawImageStyled(dst *image.NRGBA, r image.Rectangle, src image.Image, radiu
 			scaleX, 0, float64(r.Min.X) - sx0*scaleX,
 			0, scaleY, float64(r.Min.Y) - sy0*scaleY,
 		}
-		xdraw.BiLinear.Transform(dst.SubImage(vis).(*image.NRGBA), s2d, src, sb, draw.Src, nil)
+		op := draw.Over
+		if isOpaque {
+			op = draw.Src
+		}
+		xdraw.BiLinear.Transform(dst.SubImage(vis).(*image.NRGBA), s2d, src, sb, op, nil)
 		return
 	}
 
@@ -163,33 +176,36 @@ func DrawImageStyled(dst *image.NRGBA, r image.Rectangle, src image.Image, radiu
 	for y := vis.Min.Y; y < vis.Max.Y; y++ {
 		dstRow := dst.Pix[dst.PixOffset(vis.Min.X, y):dst.PixOffset(vis.Max.X, y)]
 		srcRow := tmp.Pix[tmp.PixOffset(vis.Min.X, y):tmp.PixOffset(vis.Max.X, y)]
-		if y >= midY0 && y < midY1 {
+		if y >= midY0 && y < midY1 && isOpaque {
 			copy(dstRow, srcRow)
 			continue
 		}
 		py := float64(y) + 0.5
+		inMidY := y >= midY0 && y < midY1
 		for x := vis.Min.X; x < vis.Max.X; x++ {
 			off := (x - vis.Min.X) * 4
+			sa := srcRow[off+3]
+			if sa == 0 {
+				continue
+			}
 			px := float64(x) + 0.5
-			if px >= rx0+radius && px <= rx1-radius {
-				dstRow[off] = srcRow[off]
-				dstRow[off+1] = srcRow[off+1]
-				dstRow[off+2] = srcRow[off+2]
-				dstRow[off+3] = srcRow[off+3]
-				continue
+			var cov float64
+			if inMidY || (px >= rx0+radius && px <= rx1-radius) {
+				cov = 1
+			} else {
+				cov = roundedRectCoverage(px, py, rx0, ry0, rx1, ry1, radius)
+				if cov <= 0 {
+					continue
+				}
 			}
-			cov := roundedRectCoverage(px, py, rx0, ry0, rx1, ry1, radius)
-			if cov <= 0 {
-				continue
-			}
-			if cov >= 1 && srcRow[off+3] == 255 {
+			if cov >= 1 && sa == 255 {
 				dstRow[off] = srcRow[off]
 				dstRow[off+1] = srcRow[off+1]
 				dstRow[off+2] = srcRow[off+2]
 				dstRow[off+3] = 255
 				continue
 			}
-			a := int(math.Round(float64(srcRow[off+3]) * cov))
+			a := int(math.Round(float64(sa) * cov))
 			inv := 255 - a
 			dstRow[off] = uint8((int(srcRow[off])*a + int(dstRow[off])*inv) / 255)
 			dstRow[off+1] = uint8((int(srcRow[off+1])*a + int(dstRow[off+1])*inv) / 255)

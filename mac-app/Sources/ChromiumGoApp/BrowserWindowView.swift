@@ -17,6 +17,12 @@ struct BrowserWindowView: View {
                 PageViewportView(store: store)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                if store.pageImage == nil {
+                    launchScreen
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
+                }
+
                 if omniboxFocused && !store.suggestions.isEmpty {
                     omniboxSuggestionsOverlay
                         .padding(.horizontal, 92)
@@ -113,6 +119,12 @@ struct BrowserWindowView: View {
                 ProgressView()
                     .controlSize(.mini)
                     .frame(width: 12, height: 12)
+            } else if tab.url.hasPrefix("chromiumgo://"), let logo = BrandAssets.logo {
+                Image(nsImage: logo)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
             } else {
                 Image(systemName: tabIcon(for: tab.url))
                     .font(.system(size: 11))
@@ -180,9 +192,17 @@ struct BrowserWindowView: View {
 
             // Omnibox
             HStack(spacing: 6) {
-                Image(systemName: omniboxBadge(for: store.omniboxText))
-                    .font(.system(size: 11))
-                    .foregroundStyle(store.omniboxText.hasPrefix("https://") ? .green : .secondary)
+                if store.omniboxText.hasPrefix("chromiumgo://"), let logo = BrandAssets.logo {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 15, height: 15)
+                } else {
+                    Image(systemName: omniboxBadge(for: store.omniboxText))
+                        .font(.system(size: 11))
+                        .foregroundStyle(store.omniboxText.hasPrefix("https://") ? .green : .secondary)
+                }
 
                 TextField("Search or enter website name", text: $store.omniboxText)
                     .textFieldStyle(.plain)
@@ -293,6 +313,62 @@ struct BrowserWindowView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.14), lineWidth: 1))
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         .frame(maxWidth: 760)
+    }
+
+    // MARK: - Launch / Load Screen
+
+    private var launchScreen: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.059, green: 0.090, blue: 0.165),
+                    Color(red: 0.043, green: 0.067, blue: 0.125),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [
+                    Color(red: 0.220, green: 0.741, blue: 0.973).opacity(0.16),
+                    Color.clear,
+                ],
+                center: .center,
+                startRadius: 10,
+                endRadius: 260
+            )
+            VStack(spacing: 16) {
+                if let logo = BrandAssets.logo {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 156, height: 156)
+                        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+                }
+                Text("ChromiumGo")
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color(red: 0.973, green: 0.980, blue: 0.988))
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .environment(\.colorScheme, .dark)
+                    Text(store.connected ? "Rendering page…" : "Starting pure-Go browser engine…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(red: 0.580, green: 0.639, blue: 0.722))
+                }
+                if !store.buildCommit.isEmpty {
+                    Text("commit \(store.buildCommit)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.490, green: 0.827, blue: 0.988).opacity(0.85))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(0.06))
+                        )
+                }
+            }
+        }
     }
 
     private func tabIcon(for url: String) -> String {
