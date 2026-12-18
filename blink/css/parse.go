@@ -178,15 +178,24 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 	case "margin-top", "margin-right", "margin-bottom", "margin-left",
 		"padding-top", "padding-right", "padding-bottom", "padding-left",
 		"width", "height", "min-width", "max-width", "min-height", "max-height",
-		"display", "color", "background-color", "background-image", "opacity",
-		"box-sizing", "position", "top", "right", "bottom", "left",
-		"flex", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow",
+		"display", "color", "background-color", "background-image", "opacity", "visibility", "pointer-events",
+		"box-sizing", "position", "z-index", "top", "right", "bottom", "left",
+		"flex", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow", "flex-basis", "order",
 		"gap", "column-gap", "row-gap",
 		"grid-template-columns", "border-radius", "overflow", "aspect-ratio", "object-fit",
 		"font-size", "font-weight", "font-style", "font-family",
 		"text-align", "text-decoration", "line-height", "white-space",
 		"border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color":
 		emit(prop, val, imp, order, out)
+	case "flex-flow":
+		for _, tok := range strings.Fields(strings.ToLower(val)) {
+			switch tok {
+			case "row", "column", "row-reverse", "column-reverse":
+				emit("flex-direction", tok, imp, order, out)
+			case "nowrap", "wrap", "wrap-reverse":
+				emit("flex-wrap", tok, imp, order, out)
+			}
+		}
 	case "inset":
 		sides := boxSides(val)
 		if sides != nil {

@@ -14,18 +14,21 @@ func (b *Box) HitTest(x, y float64) *dom.Node {
 			return n
 		}
 	}
-	for _, ln := range b.Lines {
-		if y < ln.Y || y >= ln.Y+ln.H {
-			continue
-		}
-		for _, r := range ln.Runs {
-			if x >= r.X && x < r.X+r.W && r.Node != nil {
-				return r.Node
+	visible := b.Style == nil || (b.Style.Visibility != "hidden" && b.Style.Visibility != "collapse" && b.Style.PointerEvents != "none")
+	if visible {
+		for _, ln := range b.Lines {
+			if y < ln.Y || y >= ln.Y+ln.H {
+				continue
+			}
+			for _, r := range ln.Runs {
+				if x >= r.X && x < r.X+r.W && r.Node != nil {
+					return r.Node
+				}
 			}
 		}
-	}
-	if x >= b.X && x < b.X+b.W && y >= b.Y && y < b.Y+b.H {
-		return b.Node
+		if x >= b.X && x < b.X+b.W && y >= b.Y && y < b.Y+b.H {
+			return b.Node
+		}
 	}
 	return nil
 }

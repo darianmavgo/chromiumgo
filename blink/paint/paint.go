@@ -135,7 +135,8 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 	}
 
 	deferBorder := false
-	if inView {
+	visible := b.Style == nil || (b.Style.Visibility != "hidden" && b.Style.Visibility != "collapse")
+	if inView && visible {
 		if b.Style != nil && b.Style.HasBG {
 			bg := b.Style.Background
 			if b.Style.Opacity < 1 {

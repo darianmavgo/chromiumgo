@@ -35,7 +35,11 @@ const (
 	propAlignItems
 	propAlignSelf
 	propFlexGrow
+	propFlexBasis
 	propFlex
+	propOrder
+	propVisibility
+	propPointerEvents
 	propGap
 	propRowGap
 	propColumnGap
@@ -97,7 +101,11 @@ var propByName = map[string]propID{
 	"align-items":           propAlignItems,
 	"align-self":            propAlignSelf,
 	"flex-grow":             propFlexGrow,
+	"flex-basis":            propFlexBasis,
 	"flex":                  propFlex,
+	"order":                 propOrder,
+	"visibility":            propVisibility,
+	"pointer-events":        propPointerEvents,
 	"gap":                   propGap,
 	"row-gap":               propRowGap,
 	"column-gap":            propColumnGap,
@@ -202,18 +210,49 @@ func preparseDecl(prop, val string) declParsed {
 		case "row", "column", "row-reverse", "column-reverse":
 			dp.strVal = d
 		}
+	case propFlexWrap:
+		switch w := strings.ToLower(strings.TrimSpace(val)); w {
+		case "nowrap", "wrap", "wrap-reverse":
+			dp.strVal = w
+		}
 	case propJustifyContent:
 		dp.strVal = normalizeJustify(val)
 	case propAlignItems:
 		dp.strVal = normalizeAlign(val)
 	case propFlexGrow:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && f >= 0 {
+		low := strings.ToLower(strings.TrimSpace(val))
+		if low == "unset" || low == "initial" {
+			dp.numVal, dp.numOK = 0, true
+		} else if f, err := strconv.ParseFloat(low, 64); err == nil && f >= 0 {
 			dp.numVal, dp.numOK = f, true
+		}
+	case propFlexBasis:
+		dp.lenVal, dp.lenOK = parseLen(val)
+	case propOrder:
+		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
+			dp.numVal, dp.numOK = float64(n), true
+		}
+	case propVisibility:
+		switch v := strings.ToLower(strings.TrimSpace(val)); v {
+		case "visible", "hidden", "collapse":
+			dp.strVal = v
+		}
+	case propPointerEvents:
+		switch p := strings.ToLower(strings.TrimSpace(val)); p {
+		case "none", "auto":
+			dp.strVal = p
 		}
 	case propFlex:
 		if fields := strings.Fields(val); len(fields) > 0 {
 			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
 				dp.numVal, dp.numOK = f, true
+			}
+			if len(fields) >= 3 {
+				dp.lenVal, dp.lenOK = parseLen(fields[2])
+			} else if len(fields) == 2 {
+				if l, ok := parseLen(fields[1]); ok && l.Unit != UnitAuto {
+					dp.lenVal, dp.lenOK = l, true
+				}
 			}
 		}
 	case propGridTemplateCols:

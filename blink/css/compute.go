@@ -58,9 +58,14 @@ type Style struct {
 	BorderRadius         Length
 
 	FlexDirection    string // row, column, row-reverse, column-reverse
+	FlexWrap         string // nowrap, wrap, wrap-reverse
 	JustifyContent   string // flex-start, center, flex-end, space-between, space-around
 	AlignItems       string // stretch, flex-start, center, flex-end
 	FlexGrow         float64
+	FlexBasis        Length
+	Order            int
+	Visibility       string // visible, hidden, collapse
+	PointerEvents    string // auto, none
 	Gap              float64
 	RowGap           float64
 	ColGap           float64
@@ -90,6 +95,10 @@ func Initial() *Style {
 		BorderColor:    black,
 		BorderColors:   [4]color.NRGBA{black, black, black, black},
 		FlexDirection:  "row",
+		FlexWrap:       "nowrap",
+		FlexBasis:      Length{Unit: UnitAuto},
+		Visibility:     "visible",
+		PointerEvents:  "auto",
 		JustifyContent: "flex-start",
 		AlignItems:     "stretch",
 	}
@@ -345,6 +354,10 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		MinHeight:      Length{Unit: UnitAuto},
 		MaxHeight:      Length{Unit: UnitAuto},
 		FlexDirection:  "row",
+		FlexWrap:       "nowrap",
+		FlexBasis:      Length{Unit: UnitAuto},
+		Visibility:     parent.Visibility,
+		PointerEvents:  parent.PointerEvents,
 		JustifyContent: "flex-start",
 		AlignItems:     "stretch",
 		Margin: [4]Length{
@@ -578,6 +591,19 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			}
 		}
 	}
+	if has(propFlexWrap) {
+		w := wins[propFlexWrap]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.FlexWrap = w.parsed.strVal
+			}
+		} else {
+			switch fw := strings.ToLower(strings.TrimSpace(strVal(propFlexWrap))); fw {
+			case "nowrap", "wrap", "wrap-reverse":
+				st.FlexWrap = fw
+			}
+		}
+	}
 	if has(propJustifyContent) {
 		w := wins[propJustifyContent]
 		if !w.parsed.hasVar {
@@ -602,17 +628,75 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		w := wins[propFlexGrow]
 		if !w.parsed.hasVar && w.parsed.numOK {
 			st.FlexGrow = w.parsed.numVal
-		} else if f, err := strconv.ParseFloat(strings.TrimSpace(strVal(propFlexGrow)), 64); err == nil && f >= 0 {
-			st.FlexGrow = f
+		} else {
+			low := strings.ToLower(strings.TrimSpace(strVal(propFlexGrow)))
+			if low == "unset" || low == "initial" {
+				st.FlexGrow = 0
+			} else if f, err := strconv.ParseFloat(low, 64); err == nil && f >= 0 {
+				st.FlexGrow = f
+			}
+		}
+	}
+	if has(propFlexBasis) {
+		if l, ok := lenVal(propFlexBasis); ok {
+			st.FlexBasis = l
 		}
 	}
 	if has(propFlex) {
 		w := wins[propFlex]
-		if !w.parsed.hasVar && w.parsed.numOK {
-			st.FlexGrow = w.parsed.numVal
+		if !w.parsed.hasVar {
+			if w.parsed.numOK {
+				st.FlexGrow = w.parsed.numVal
+			}
+			if w.parsed.lenOK {
+				st.FlexBasis = w.parsed.lenVal
+			}
 		} else if fields := strings.Fields(strVal(propFlex)); len(fields) > 0 {
 			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
 				st.FlexGrow = f
+			}
+			if len(fields) >= 3 {
+				if l, ok := parseLen(fields[2]); ok {
+					st.FlexBasis = l
+				}
+			} else if len(fields) == 2 {
+				if l, ok := parseLen(fields[1]); ok && l.Unit != UnitAuto {
+					st.FlexBasis = l
+				}
+			}
+		}
+	}
+	if has(propOrder) {
+		w := wins[propOrder]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.Order = int(w.parsed.numVal)
+		} else if ord, err := strconv.Atoi(strings.TrimSpace(strVal(propOrder))); err == nil {
+			st.Order = ord
+		}
+	}
+	if has(propVisibility) {
+		w := wins[propVisibility]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.Visibility = w.parsed.strVal
+			}
+		} else {
+			switch v := strings.ToLower(strings.TrimSpace(strVal(propVisibility))); v {
+			case "visible", "hidden", "collapse":
+				st.Visibility = v
+			}
+		}
+	}
+	if has(propPointerEvents) {
+		w := wins[propPointerEvents]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.PointerEvents = w.parsed.strVal
+			}
+		} else {
+			switch pe := strings.ToLower(strings.TrimSpace(strVal(propPointerEvents))); pe {
+			case "none", "auto":
+				st.PointerEvents = pe
 			}
 		}
 	}
