@@ -53,6 +53,7 @@ const (
 	MethodToggleDark      = "prefs.toggle_dark"
 	MethodToggleReader    = "prefs.toggle_reader"
 	MethodToggleAdBlock   = "prefs.toggle_adblock"
+	MethodSetUserAgent    = "prefs.set_user_agent"
 	MethodEngineShutdown  = "engine.shutdown"
 )
 
@@ -206,4 +207,12 @@ type CopyTextResult struct {
 
 type AutofillApplyParams struct {
 	Value string `json:"value"`
+}
+
+type SetUserAgentParams struct {
+	UserAgent string `json:"user_agent"`
+}
+
+type UserAgentResult struct {
+	UserAgent string `json:"user_agent"`
 }

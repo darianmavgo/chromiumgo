@@ -162,6 +162,70 @@ func (r *Runtime) Eval(src, name string) error {
 	return err
 }
 
+// SetModuleLoader registers callbacks for native ES2023 module resolution and loading.
+func (r *Runtime) SetModuleLoader(loader func(moduleName string) (string, error), normalize func(baseName, moduleName string) (string, error)) {
+	var qLoad q.ModuleLoaderFunc
+	if loader != nil {
+		qLoad = func(_ *q.VM, moduleName string) (string, error) {
+			return loader(moduleName)
+		}
+	}
+	var qNorm q.ModuleNormalizeFunc
+	if normalize != nil {
+		qNorm = func(_ *q.VM, baseName, moduleName string) (string, error) {
+			return normalize(baseName, moduleName)
+		}
+	}
+	r.vm.SetModuleLoader(qLoad, qNorm)
+}
+
+// EvalModule runs an ES2023 module natively in QuickJS (supporting import, export,
+// live bindings, circular dependencies, dynamic import(), top-level await, and import.meta).
+func (r *Runtime) EvalModule(src, name string) error {
+	if name != "" {
+		src = src + "\n//# sourceURL=" + strings.ReplaceAll(name, "\n", "")
+	}
+	r.vm.SetEvalTimeout(r.TaskTimeout)
+	val, err := r.vm.EvalValue(src, q.EvalModule)
+	r.vm.SetEvalTimeout(0)
+	if err != nil {
+		r.report(err)
+		r.microtasks()
+		return err
+	}
+	// If the module returned a Promise (ES2023 modules always evaluate to a Promise in QuickJS),
+	// attach a rejection handler so async module errors surface to the console.
+	if tv, terr := val.Then(nil, func(reason q.Value) {
+		msg := "Uncaught (in module promise)"
+		if ma, err := r.vm.NewAtom("message"); err == nil {
+			if mv, err := reason.Property(ma); err == nil && mv != nil {
+				if na, err2 := r.vm.NewAtom("name"); err2 == nil {
+					if nv, err2 := reason.Property(na); err2 == nil && nv != nil {
+						msg = fmt.Sprintf("%v: %v", nv, mv)
+					} else {
+						msg = fmt.Sprint(mv)
+					}
+				}
+			} else if s, aerr := reason.Any(); aerr == nil && s != nil {
+				msg = fmt.Sprint(s)
+			}
+		}
+		if sa, err := r.vm.NewAtom("stack"); err == nil {
+			if sv, err := reason.Property(sa); err == nil && sv != nil {
+				if ss := fmt.Sprint(sv); ss != "" && ss != "<nil>" {
+					msg += "\n" + ss
+				}
+			}
+		}
+		r.report(errors.New(msg))
+	}); terr == nil {
+		tv.Free()
+	}
+	val.Free()
+	r.microtasks()
+	return nil
+}
+
 // EvalValue runs src in the global scope (like the DevTools JS console) and
 // returns a human-readable string representation of the completion value.
 // Formatting runs inside QuickJS with circular-reference protection so

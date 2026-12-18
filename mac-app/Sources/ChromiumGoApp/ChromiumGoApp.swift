@@ -107,6 +107,28 @@ struct ChromiumGoApp: App {
                 Button("Network Inspector") { store.openDevTools(tab: "network") }
                     .keyboardShortcut("e", modifiers: [.command, .option])
                 Divider()
+                Menu("User Agent") {
+                    ForEach(BrowserStore.userAgentPresets) { preset in
+                        Button {
+                            store.setUserAgent(preset.id == "chromiumgo" ? "default" : preset.id, reload: true)
+                        } label: {
+                            if store.userAgent == preset.value {
+                                Label(preset.label, systemImage: "checkmark")
+                            } else {
+                                Text(preset.label)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Custom User Agent…") {
+                        store.userAgentSheetOpen = true
+                    }
+                }
+                Button("Configure User Agent…") {
+                    store.userAgentSheetOpen = true
+                }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                Divider()
                 Button("Copy Diagnostics Report") {
                     Task {
                         if let md = await store.fetchDiagnosticsReport() {

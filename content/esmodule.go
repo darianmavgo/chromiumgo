@@ -1,36 +1,119 @@
 package content
 
 import (
+	"context"
+	"net/url"
+	"strconv"
 	"strings"
-
-	"github.com/coregx/coregex"
+	"time"
 )
 
-var (
-	reImportFrom     = coregex.MustCompile(`(?m)(^|[;}\n])\s*import\s+[^;'\n]+from\s+['"][^'"]+['"]\s*;?`)
-	reImportSide     = coregex.MustCompile(`(?m)(^|[;}\n])\s*import\s+['"][^'"]+['"]\s*;?`)
-	reExportDefNamed = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+default\s+((?:async\s+)?function\s+\w+|class\s+\w+)`)
-	reExportDef      = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+default\s+`)
-	reExportDecl     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+(async\s+function|function|class|const|let|var)\b`)
-	reExportList     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s*\{[^}]*\}(\s*from\s*['"][^'"]+['"])?\s*;?`)
-	reExportStar     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s*\*\s*(as\s+\w+\s*)?from\s*['"][^'"]+['"]\s*;?`)
-	reImportMeta     = coregex.MustCompile(`\bimport\.meta\b`)
-)
+func (p *Page) ensureModuleLoader() {
+	if p.esmLoaded != nil {
+		return
+	}
+	p.esmLoaded = map[string]bool{}
+	p.Runtime.SetModuleLoader(
+		func(moduleName string) (string, error) {
+			if p.skipExternalScripts {
+				return "", nil
+			}
+			ctx := p.ctxOrBG()
+			start := time.Now()
+			b, err := readRef(ctx, p.Base, moduleName, p.fetcher)
+			dur := time.Since(start)
+			if err != nil {
+				p.AddNetwork(NetworkEntry{
+					Kind:       "script",
+					Method:     "GET",
+					URL:        moduleName,
+					Status:     0,
+					DurationMS: dur.Milliseconds(),
+					Error:      err.Error(),
+				})
+				return "", err
+			}
+			p.AddNetwork(NetworkEntry{
+				Kind:       "script",
+				Method:     "GET",
+				URL:        moduleName,
+				Status:     200,
+				DurationMS: dur.Milliseconds(),
+				Bytes:      len(b),
+			})
+			p.ScriptsRun++
+			return strings.ReplaceAll(string(b), "import.meta.url", strconv.Quote(moduleName)), nil
+		},
+		func(baseName, moduleName string) (string, error) {
+			return p.resolveModuleSpec(baseName, moduleName), nil
+		},
+	)
+}
 
-// transformESModule rewrites top-level ES module import/export syntax (both
-// multi-line and minified single-line bundles) into an IIFE-scoped ES2023
-// script that executes cleanly in QuickJS.
-func transformESModule(code string) string {
-	s := reImportFrom.ReplaceAllString(code, "$1")
-	s = reImportSide.ReplaceAllString(s, "$1")
-	s = reExportStar.ReplaceAllString(s, "$1")
-	s = reExportList.ReplaceAllString(s, "$1")
-	s = reExportDecl.ReplaceAllString(s, "$1 $2")
-	s = reExportDefNamed.ReplaceAllString(s, "$1 $2")
-	s = reExportDef.ReplaceAllString(s, "$1 var __default_export__ = ")
-	s = reImportMeta.ReplaceAllString(s, `({url:(typeof location!=="undefined"?location.href:"")})`)
-	if strings.TrimSpace(s) == "" {
+func (p *Page) resolveModuleSpec(baseName, spec string) string {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
 		return ""
 	}
-	return "(function(){\n" + s + "\n})();"
+	su, err := url.Parse(spec)
+	if err != nil {
+		return spec
+	}
+	if su.IsAbs() {
+		return su.String()
+	}
+	if baseName != "" && !strings.HasPrefix(baseName, "<") {
+		if bu, err := url.Parse(baseName); err == nil && bu.Scheme != "" {
+			return bu.ResolveReference(su).String()
+		}
+	}
+	if p.esmBase != "" {
+		if bu, err := url.Parse(p.esmBase); err == nil && bu.Scheme != "" {
+			return bu.ResolveReference(su).String()
+		}
+	}
+	if p.Base != nil {
+		return p.Base.ResolveReference(su).String()
+	}
+	return spec
+}
+
+// executeESModule evaluates an ES2023 module natively in QuickJS with full
+// support for static/dynamic import, export, live bindings, circular modules,
+// top-level await, and import.meta.
+func (p *Page) executeESModule(ctx context.Context, code, modURL string) error {
+	if p == nil || p.Runtime == nil || strings.TrimSpace(code) == "" {
+		return nil
+	}
+	p.ensureModuleLoader()
+	if modURL != "" && strings.Contains(modURL, "://") {
+		p.esmBase = modURL
+	}
+	p.ScriptsRun++
+	if modURL != "" {
+		code = strings.ReplaceAll(code, "import.meta.url", strconv.Quote(modURL))
+	} else if p.URL != "" {
+		code = strings.ReplaceAll(code, "import.meta.url", strconv.Quote(p.URL))
+	}
+	return p.Runtime.EvalModule(code, modURL)
+}
+
+func resolveModuleURL(baseURL, spec string) string {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return ""
+	}
+	su, err := url.Parse(spec)
+	if err != nil {
+		return spec
+	}
+	if su.IsAbs() {
+		return su.String()
+	}
+	if baseURL != "" {
+		if bu, err := url.Parse(baseURL); err == nil {
+			return bu.ResolveReference(su).String()
+		}
+	}
+	return spec
 }

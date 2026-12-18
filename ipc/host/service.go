@@ -749,6 +749,17 @@ func (s *Service) handlers() map[string]uilink.Handler {
 			}
 			return ToggleResult{Enabled: on}, nil
 		},
+		MethodSetUserAgent: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p SetUserAgentParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var ua string
+			if err := s.do(ctx, func() { ua = s.session.SetUserAgent(p.UserAgent) }); err != nil {
+				return nil, err
+			}
+			return UserAgentResult{UserAgent: ua}, nil
+		},
 		MethodEngineShutdown: func(context.Context, *uilink.Call) (any, error) {
 			if s.shutdown != nil {
 				defer s.shutdown()

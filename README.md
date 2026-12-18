@@ -24,6 +24,26 @@ go build -o chromiumgo ./cmd/chromiumgo
 ./chromiumgo config get user_agent
 ```
 
+### Configuring the User-Agent
+
+You can configure the `User-Agent` header (and `navigator.userAgent`) reported to servers using built-in presets (`chromiumgo`, `chrome`, `chrome-linux`, `safari`, `firefox`, `iphone`) or any custom string:
+
+- **macOS App**: **Developer → User Agent** for one-click presets, or **Developer → Configure User Agent…** (`⌥⌘U`) for a custom string (persisted to your profile).
+- **Profile CLI** (persisted in `chromiumgo.db`):
+  ```bash
+  ./chromiumgo user-agent presets
+  ./chromiumgo user-agent set chrome
+  ./chromiumgo user-agent set "MyCustomUA/1.0"
+  ./chromiumgo user-agent reset
+  ```
+- **Per-run flag or environment variable**:
+  ```bash
+  CHROMIUMGO_USER_AGENT=safari ./chromiumgo render https://example.com -o out.png
+  ./chromiumgo render https://example.com -o out.png --user-agent firefox
+  ./chromiumgo-engine --ui-fd 3 --user-agent chrome
+  ./chromiumgo-uictl --attach --user-agent chrome
+  ```
+
 ## macOS App (Darwin — Tabs, Omnibox, Native UI + Go IPC)
 
 ```bash

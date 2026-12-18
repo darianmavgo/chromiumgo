@@ -8,10 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/darianmavgo/chromiumgo/net/cache"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/store"
+)
+
+const (
+	// SettingUserAgent is the SQLite settings key for the configured User-Agent.
+	SettingUserAgent = "user_agent"
+	// EnvUserAgent is the environment variable that overrides the profile User-Agent.
+	EnvUserAgent = "CHROMIUMGO_USER_AGENT"
 )
 
 // Profile is an open profile.
@@ -58,8 +66,11 @@ func Open(ctx context.Context, dir string) (*Profile, error) {
 	if jar, err := fetch.OpenCookieJar(st.DB()); err == nil {
 		f.SetCookieJar(jar)
 	}
-	if ua, ok, _ := st.Get(ctx, "user_agent"); ok && ua != "" {
-		f.UserAgent = ua
+	if ua, ok, _ := st.Get(ctx, SettingUserAgent); ok && strings.TrimSpace(ua) != "" {
+		f.SetUserAgent(ua)
+	}
+	if envUA := strings.TrimSpace(os.Getenv(EnvUserAgent)); envUA != "" {
+		f.SetUserAgent(envUA)
 	}
 	if v, ok, _ := st.Get(ctx, "cache.max_bytes"); ok {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
@@ -80,4 +91,41 @@ func (p *Profile) Float(ctx context.Context, key string) (float64, bool) {
 	}
 	n, err := strconv.ParseFloat(v, 64)
 	return n, err == nil
+}
+
+// UserAgent returns the effective User-Agent configured on the profile's fetcher.
+func (p *Profile) UserAgent() string {
+	if p == nil || p.Fetcher == nil {
+		return fetch.DefaultUserAgent
+	}
+	return p.Fetcher.GetUserAgent()
+}
+
+// SetUserAgent resolves ua (accepting preset names like "chrome", "safari",
+// "firefox", "iphone", "chromiumgo", "default" or a custom string), updates
+// the profile's fetcher, and persists it in the profile store. Passing "" or
+// "default" clears the stored override and resets the fetcher to DefaultUserAgent.
+func (p *Profile) SetUserAgent(ctx context.Context, ua string) (string, error) {
+	trimmed := strings.TrimSpace(ua)
+	if trimmed == "" || strings.EqualFold(trimmed, "default") {
+		if p.Store != nil {
+			if err := p.Store.Delete(ctx, SettingUserAgent); err != nil {
+				return "", err
+			}
+		}
+		if p.Fetcher != nil {
+			return p.Fetcher.SetUserAgent(""), nil
+		}
+		return fetch.DefaultUserAgent, nil
+	}
+	resolved := fetch.ResolveUserAgent(trimmed)
+	if p.Store != nil {
+		if err := p.Store.Set(ctx, SettingUserAgent, resolved); err != nil {
+			return "", err
+		}
+	}
+	if p.Fetcher != nil {
+		return p.Fetcher.SetUserAgent(resolved), nil
+	}
+	return resolved, nil
 }

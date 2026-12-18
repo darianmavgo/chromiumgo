@@ -48,6 +48,7 @@ public enum HostMethod {
     public static let toggleDark = "prefs.toggle_dark"
     public static let toggleReader = "prefs.toggle_reader"
     public static let toggleAdBlock = "prefs.toggle_adblock"
+    public static let setUserAgent = "prefs.set_user_agent"
     public static let engineShutdown = "engine.shutdown"
 }
 
@@ -119,6 +120,7 @@ public struct BrowserState: Codable, Sendable, Equatable {
     public var readerMode: Bool?
     public var adBlock: Bool?
     public var blockedCount: Int64?
+    public var userAgent: String?
     public var bookmarks: [BookmarkItem]?
 
     enum CodingKeys: String, CodingKey {
@@ -136,6 +138,7 @@ public struct BrowserState: Codable, Sendable, Equatable {
         case readerMode = "reader_mode"
         case adBlock = "ad_block"
         case blockedCount = "blocked_count"
+        case userAgent = "user_agent"
         case bookmarks
     }
 
@@ -525,4 +528,31 @@ public struct ToggleResult: Codable, Sendable, Equatable {
 
 public struct CopyTextResult: Codable, Sendable, Equatable {
     public var text: String
+}
+
+public struct SetUserAgentParams: Codable, Sendable {
+    public var userAgent: String
+    enum CodingKeys: String, CodingKey {
+        case userAgent = "user_agent"
+    }
+    public init(userAgent: String) { self.userAgent = userAgent }
+}
+
+public struct UserAgentResult: Codable, Sendable, Equatable {
+    public var userAgent: String
+    enum CodingKeys: String, CodingKey {
+        case userAgent = "user_agent"
+    }
+}
+
+public struct UserAgentPreset: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var value: String
+
+    public init(id: String, label: String, value: String) {
+        self.id = id
+        self.label = label
+        self.value = value
+    }
 }

@@ -27,6 +27,7 @@ func TestSwiftProtocolSchemaParity(t *testing.T) {
 		MethodInputClick, MethodInputHover, MethodInputScroll, MethodInputKey, MethodInputPaste,
 		MethodFrameSnapshot,
 		MethodDevToolsGet, MethodDevToolsEval, MethodDevToolsDOM, MethodDevToolsClear, MethodDevToolsReport,
+		MethodSetUserAgent,
 		MethodEngineShutdown,
 	}
 	for _, m := range methods {
@@ -48,6 +49,7 @@ func TestSwiftProtocolSchemaParity(t *testing.T) {
 		"devtools_rev", "console_errors", "network_errors",
 		"time_ms", "duration_ms", "req_body", "res_body",
 		"local_storage", "dom_nodes", "layout_boxes", "scripts_run", "js_error_count",
+		"user_agent",
 	}
 	for _, k := range jsonKeys {
 		if !strings.Contains(src, `"`+k+`"`) {

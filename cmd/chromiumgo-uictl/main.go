@@ -53,6 +53,7 @@ func main() {
 	showReport := flag.Bool("report", false, "print Markdown diagnostics bundle")
 	replMode := flag.Bool("repl", false, "start an interactive JS console REPL against the tab")
 	clearTarget := flag.String("clear", "", "clear telemetry before running (\"console\", \"network\", or \"all\")")
+	userAgent := flag.String("user-agent", "", "set User-Agent preset or custom string (use \"default\" to reset)")
 	flag.Parse()
 
 	useAttach := *attach || *sockPath != ""
@@ -84,6 +85,9 @@ func main() {
 		args := []string{"--ui-fd", "3", "--devtools-sock", "none"}
 		if *profile != "" {
 			args = append(args, "--profile", *profile)
+		}
+		if *userAgent != "" {
+			args = append(args, "--user-agent", *userAgent)
 		}
 		if *urlStr != "" {
 			args = append(args, "--url", *urlStr)
@@ -126,6 +130,14 @@ func main() {
 		fail(err)
 	}
 	fmt.Printf("connected: engine=%s version=%s proto=%d\n", h.Name, h.Version, h.Proto)
+
+	if useAttach && *userAgent != "" {
+		var uaRes host.UserAgentResult
+		if err := cli.Call(ctx, host.MethodSetUserAgent, host.SetUserAgentParams{UserAgent: *userAgent}, &uaRes, nil); err != nil {
+			fail(err)
+		}
+		fmt.Printf("user_agent: %s\n", uaRes.UserAgent)
+	}
 
 	if useAttach && *urlStr != "" {
 		if err := cli.Call(ctx, host.MethodNavGo, host.NavParams{TabID: *tabID, Input: *urlStr}, nil, nil); err != nil {

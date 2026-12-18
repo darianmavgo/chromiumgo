@@ -8,6 +8,8 @@ struct BrowserWindowView: View {
     @FocusState private var findFocused: Bool
     @State private var selectedSuggestion: Int = -1
     @State private var devToolsHeight: CGFloat = 280
+    @State private var customUAInput: String = ""
+    @State private var reloadOnUAAply: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -93,6 +95,14 @@ struct BrowserWindowView: View {
                     .frame(height: devToolsHeight)
             }
         }
+        .onChange(of: store.userAgentSheetOpen) { _, open in
+            if open {
+                customUAInput = store.userAgent
+            }
+        }
+        .sheet(isPresented: $store.userAgentSheetOpen) {
+            userAgentSheet
+        }
         .onChange(of: store.focusFindSignal) { _, _ in
             findFocused = true
         }
@@ -120,6 +130,84 @@ struct BrowserWindowView: View {
                 }
             }
         }
+    }
+
+    private var userAgentSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("User-Agent")
+                    .font(.headline)
+                Spacer()
+                Button("Reset to Default") {
+                    store.setUserAgent("default", reload: reloadOnUAAply)
+                    store.userAgentSheetOpen = false
+                }
+                .buttonStyle(.link)
+            }
+
+            Text("Choose a preset or enter a custom User-Agent string reported to servers and navigator.userAgent.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Presets")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    ForEach(BrowserStore.userAgentPresets) { preset in
+                        let selected = customUAInput.trimmingCharacters(in: .whitespacesAndNewlines) == preset.value
+                        Button {
+                            customUAInput = preset.value
+                        } label: {
+                            HStack {
+                                Text(preset.label)
+                                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Custom User-Agent String")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Mozilla/5.0 ...", text: $customUAInput, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineLimit(2...4)
+            }
+
+            Toggle("Reload current tab after applying", isOn: $reloadOnUAAply)
+                .font(.callout)
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    store.userAgentSheetOpen = false
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    store.setUserAgent(customUAInput, reload: reloadOnUAAply)
+                    store.userAgentSheetOpen = false
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
     }
 
     // MARK: - Native macOS Tab Strip

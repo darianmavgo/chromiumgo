@@ -103,4 +103,25 @@ func TestFindBookmarksAutofillReaderDarkAndAdBlock(t *testing.T) {
 	if fetch.IsTrackerURL("https://en.wikipedia.org/wiki/Main_Page") {
 		t.Fatal("expected wikipedia NOT blocked")
 	}
+
+	// 7. User-Agent configuration (preset, custom, reset) + persistence in store
+	wantChrome := fetch.ResolveUserAgent("chrome")
+	if got := s.SetUserAgent("chrome"); got != wantChrome {
+		t.Fatalf("SetUserAgent(chrome) = %q, want %q", got, wantChrome)
+	}
+	if snap := s.Snapshot(); snap.UserAgent != wantChrome {
+		t.Fatalf("Snapshot().UserAgent = %q, want %q", snap.UserAgent, wantChrome)
+	}
+	if stored, ok, _ := st.Get(ctx, "user_agent"); !ok || stored != wantChrome {
+		t.Fatalf("stored user_agent = (%q, %v), want %q", stored, ok, wantChrome)
+	}
+	if got := s.SetUserAgent("CustomUA/1.0"); got != "CustomUA/1.0" {
+		t.Fatalf("SetUserAgent(custom) = %q, want CustomUA/1.0", got)
+	}
+	if got := s.SetUserAgent("default"); got != fetch.ChromiumGoUserAgent {
+		t.Fatalf("SetUserAgent(default) = %q, want %q", got, fetch.ChromiumGoUserAgent)
+	}
+	if _, ok, _ := st.Get(ctx, "user_agent"); ok {
+		t.Fatal("expected stored user_agent deleted after reset to default")
+	}
 }

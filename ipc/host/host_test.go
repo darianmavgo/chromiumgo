@@ -14,6 +14,8 @@ import (
 
 	"github.com/darianmavgo/chromiumgo/browser"
 	"github.com/darianmavgo/chromiumgo/ipc/uilink"
+	"github.com/darianmavgo/chromiumgo/net/fetch"
+	"github.com/darianmavgo/chromiumgo/store"
 )
 
 func TestHostServiceTabsOmniboxAndFrameBuffer(t *testing.T) {
@@ -209,4 +211,81 @@ func TestSpawnedEngineProcessOverInheritedFD(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("engine did not exit cleanly on UI EOF: %v", err)
 	}
+}
+
+func TestIPCSetUserAgentReportsToServer(t *testing.T) {
+	var lastUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte("<!doctype html><title>UA</title><p>ok</p>"))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "chromiumgo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	uiEnd, engEnd, err := uilink.Socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uiEnd.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	svc, err := NewService(ctx, Options{
+		Fetcher:    fetch.New(),
+		Store:      st,
+		InitialURL: browser.URLAbout,
+		Width:      640,
+		Height:     480,
+		Scale:      1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- svc.Serve(ctx, engEnd) }()
+
+	cli := uilink.NewClient(uiEnd)
+	if _, err := cli.Hello(ctx, "ua-test", "0.2"); err != nil {
+		t.Fatal(err)
+	}
+
+	var uaRes UserAgentResult
+	if err := cli.Call(ctx, MethodSetUserAgent, SetUserAgentParams{UserAgent: "safari"}, &uaRes, nil); err != nil {
+		t.Fatal(err)
+	}
+	wantSafari := fetch.ResolveUserAgent("safari")
+	if uaRes.UserAgent != wantSafari {
+		t.Fatalf("SetUserAgent(safari) = %q, want %q", uaRes.UserAgent, wantSafari)
+	}
+
+	if err := cli.Call(ctx, MethodNavGo, NavParams{Input: srv.URL}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var snap browser.StateSnapshot
+		if err := cli.Call(ctx, MethodStateGet, nil, &snap, nil); err == nil {
+			if len(snap.Tabs) > 0 && !snap.Tabs[0].Loading && snap.Tabs[0].URL == srv.URL {
+				if snap.UserAgent != wantSafari {
+					t.Fatalf("StateSnapshot.UserAgent = %q, want %q", snap.UserAgent, wantSafari)
+				}
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if lastUA != wantSafari {
+		t.Fatalf("server received User-Agent %q, want %q", lastUA, wantSafari)
+	}
+
+	_ = cli.Call(ctx, MethodEngineShutdown, nil, nil, nil)
+	<-done
 }

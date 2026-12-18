@@ -102,6 +102,8 @@ type Page struct {
 	scrollY             float64
 	skipExternalScripts bool
 	wallClock           bool
+	esmLoaded           map[string]bool
+	esmBase             string
 }
 
 // Render loads raw (an http(s) URL, a file URL, or a filesystem path) and

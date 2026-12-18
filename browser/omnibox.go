@@ -199,7 +199,7 @@ var builtinQuickSites = []struct {
 }
 
 // buildBuiltinHTML renders internal chromiumgo:// pages locally.
-func buildBuiltinHTML(u string, hist []HistoryRecord) (string, bool) {
+func buildBuiltinHTML(u string, hist []HistoryRecord, userAgent string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(u)) {
 	case URLNewTab, "about:blank":
 		var recent strings.Builder
@@ -274,6 +274,10 @@ h1 { font-size: 24px; margin: 0 0 16px 0; }
 		if c := currentBuildCommit(); c != "" {
 			commitLine = fmt.Sprintf(`<p class="meta">Build commit: <code>%s</code></p>`, html.EscapeString(c))
 		}
+		uaLine := ""
+		if userAgent != "" {
+			uaLine = fmt.Sprintf(`<p class="meta">User-Agent: <code>%s</code></p>`, html.EscapeString(userAgent))
+		}
 		return fmt.Sprintf(`<!doctype html><html><head><title>About ChromiumGo</title><style>
 body { font-family: sans-serif; background: #f8fafc; color: #0f172a; margin: 36px; }
 .box { max-width: 680px; background: #ffffff; padding: 24px; border: 1px solid #cbd5e1; border-radius: 10px; }
@@ -287,9 +291,10 @@ code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; }
 <img class="logo" src="%s" width="88" height="88" alt="ChromiumGo">
 <div><h1>ChromiumGo</h1>%s</div>
 </div>
+%s
 <p>Pure-Go browser engine (<code>CGO_ENABLED=0</code>) with QuickJS ES2023, wazero WebAssembly, Blink-shaped DOM/CSS/Layout/Paint, SQLite profile/cache, and GoDeep-style <code>AF_UNIX</code> UILink IPC to a native macOS SwiftUI/AppKit shell.</p>
 <p><a href="chromiumgo://newtab">New Tab</a> · <a href="chromiumgo://history">History</a></p>
-</div></body></html>`, brandLogoDataURI, commitLine), true
+</div></body></html>`, brandLogoDataURI, commitLine, uaLine), true
 	}
 	return "", false
 }

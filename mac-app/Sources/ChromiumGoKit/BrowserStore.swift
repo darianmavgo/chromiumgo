@@ -36,7 +36,42 @@ public final class BrowserStore {
     public var readerMode: Bool = false
     public var adBlock: Bool = false
     public var blockedCount: Int64 = 0
+    public var userAgent: String = ""
+    public var userAgentSheetOpen: Bool = false
     public var bookmarks: [BookmarkItem] = []
+
+    public static let userAgentPresets: [UserAgentPreset] = [
+        UserAgentPreset(
+            id: "chromiumgo",
+            label: "ChromiumGo (Default)",
+            value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ChromiumGo/0.1"
+        ),
+        UserAgentPreset(
+            id: "chrome",
+            label: "Chrome (macOS)",
+            value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        UserAgentPreset(
+            id: "chrome-linux",
+            label: "Chrome (Linux)",
+            value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        UserAgentPreset(
+            id: "safari",
+            label: "Safari (macOS)",
+            value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        ),
+        UserAgentPreset(
+            id: "firefox",
+            label: "Firefox (macOS)",
+            value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0"
+        ),
+        UserAgentPreset(
+            id: "iphone",
+            label: "Safari (iPhone)",
+            value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        ),
+    ]
     public var findOpen: Bool = false
     public var findQuery: String = ""
     public var findCount: Int = 0
@@ -156,6 +191,9 @@ public final class BrowserStore {
         readerMode = state.readerMode ?? false
         adBlock = state.adBlock ?? false
         blockedCount = state.blockedCount ?? 0
+        if let ua = state.userAgent, !ua.isEmpty {
+            userAgent = ua
+        }
         bookmarks = state.bookmarks ?? []
         if !isEditingOmnibox, let active = state.activeTab {
             omniboxText = active.url
@@ -629,6 +667,21 @@ public final class BrowserStore {
         Task { [weak self] in
             if let res: ToggleResult = try? await link.call(method: HostMethod.toggleAdBlock) {
                 self?.adBlock = res.enabled
+            }
+        }
+    }
+
+    public func setUserAgent(_ ua: String, reload: Bool = false) {
+        guard let link = client else { return }
+        Task { [weak self] in
+            if let res: UserAgentResult = try? await link.call(
+                method: HostMethod.setUserAgent,
+                params: SetUserAgentParams(userAgent: ua)
+            ) {
+                self?.userAgent = res.userAgent
+                if reload {
+                    self?.reload()
+                }
             }
         }
     }

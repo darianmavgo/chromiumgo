@@ -17,10 +17,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/darianmavgo/chromiumgo/ipc/host"
 	"github.com/darianmavgo/chromiumgo/ipc/uilink"
+	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/profiles"
 )
 
@@ -31,6 +33,7 @@ func main() {
 	width := flag.Int("width", 1200, "initial viewport width in CSS pixels")
 	height := flag.Int("height", 760, "initial viewport height in CSS pixels")
 	scale := flag.Float64("scale", 2.0, "initial backing scale factor (2.0 for Retina)")
+	userAgent := flag.String("user-agent", "", "User-Agent preset name or custom string (overrides profile and $CHROMIUMGO_USER_AGENT)")
 	devtoolsSock := flag.String("devtools-sock", "", "AF_UNIX socket path for live DevTools attachment (default <profile>/devtools.sock, \"none\" to disable)")
 	flag.Parse()
 
@@ -59,9 +62,11 @@ func main() {
 	}
 	defer prof.Close()
 
-	// Use a standard Mozilla/5.0 User-Agent that honestly identifies ChromiumGo.
-	if prof.Fetcher.UserAgent == "" || prof.Fetcher.UserAgent == "chromiumgo/0.1 (pure Go)" {
-		prof.Fetcher.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ChromiumGo/0.1"
+	if strings.TrimSpace(*userAgent) != "" {
+		prof.Fetcher.SetUserAgent(*userAgent)
+	} else if ua := prof.Fetcher.GetUserAgent(); ua == "" || ua == fetch.DefaultUserAgent {
+		// Use a standard Mozilla/5.0 User-Agent that honestly identifies ChromiumGo.
+		prof.Fetcher.SetUserAgent(fetch.ChromiumGoUserAgent)
 	}
 
 	sockPath := *devtoolsSock

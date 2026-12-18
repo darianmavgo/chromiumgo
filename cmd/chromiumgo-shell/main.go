@@ -27,6 +27,7 @@ func main() {
 	prof := flag.String("profile", "", "profile directory (default $CHROMIUMGO_PROFILE or ~/.chromiumgo)")
 	size := flag.String("size", "1280x800", "window size in CSS pixels")
 	scale := flag.Float64("scale", 0, "device pixels per CSS pixel (default $CHROMIUMGO_SCALE, $GDK_SCALE, the profile's device_scale, or 1)")
+	userAgent := flag.String("user-agent", "", "User-Agent preset name or custom string (overrides profile and $CHROMIUMGO_USER_AGENT)")
 	shot := flag.String("shot", "", "write one frame to this PNG and exit, without a window")
 	flag.Parse()
 
@@ -37,6 +38,9 @@ func main() {
 		fail(err)
 	}
 	defer p.Close()
+	if strings.TrimSpace(*userAgent) != "" {
+		p.Fetcher.SetUserAgent(*userAgent)
+	}
 
 	var w, h int
 	if _, err := fmt.Sscanf(*size, "%dx%d", &w, &h); err != nil || w < 100 || h < 100 {

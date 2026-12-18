@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,10 +55,11 @@ func (e *StatusError) Error() string {
 // Fetcher performs HTTP(S) and file requests, optionally through an HTTP cache
 // and a persistent RFC 6265 cookie jar.
 type Fetcher struct {
-	Client    *http.Client
-	Cache     *cache.Cache
-	Cookies   *CookieJar
+	Client        *http.Client
+	Cache         *cache.Cache
+	Cookies       *CookieJar
 	UserAgent     string
+	uaMu          sync.RWMutex
 	Now           func() time.Time
 	BlockTrackers bool
 	BlockedCount  atomic.Int64
@@ -112,11 +114,39 @@ func (f *Fetcher) client() *http.Client {
 	return http.DefaultClient
 }
 
-func (f *Fetcher) ua() string {
-	if f != nil && f.UserAgent != "" {
-		return f.UserAgent
+// GetUserAgent returns the effective User-Agent string reported to servers.
+func (f *Fetcher) GetUserAgent() string {
+	if f == nil {
+		return DefaultUserAgent
+	}
+	f.uaMu.RLock()
+	ua := f.UserAgent
+	f.uaMu.RUnlock()
+	if ua != "" {
+		return ua
 	}
 	return DefaultUserAgent
+}
+
+// SetUserAgent updates the User-Agent string reported to servers. Preset names
+// (e.g. "chrome", "safari", "firefox", "iphone", "chromiumgo") are resolved
+// automatically; an empty string resets to DefaultUserAgent.
+func (f *Fetcher) SetUserAgent(ua string) string {
+	if f == nil {
+		return DefaultUserAgent
+	}
+	resolved := ResolveUserAgent(ua)
+	if resolved == "" {
+		resolved = DefaultUserAgent
+	}
+	f.uaMu.Lock()
+	f.UserAgent = resolved
+	f.uaMu.Unlock()
+	return resolved
+}
+
+func (f *Fetcher) ua() string {
+	return f.GetUserAgent()
 }
 
 // Get fetches rawURL using HTTP GET (or file://).

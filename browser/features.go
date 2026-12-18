@@ -13,6 +13,7 @@ import (
 	"github.com/darianmavgo/chromiumgo/blink/dom"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
 	"github.com/darianmavgo/chromiumgo/content"
+	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/skia"
 	"github.com/darianmavgo/chromiumgo/store"
 )
@@ -282,6 +283,41 @@ func (s *Session) ToggleAdBlock() bool {
 	s.fetcher.BlockTrackers = !s.fetcher.BlockTrackers
 	s.dirtyState = true
 	return s.fetcher.BlockTrackers
+}
+
+// UserAgent returns the effective User-Agent reported to servers by this Session.
+func (s *Session) UserAgent() string {
+	if s.fetcher == nil {
+		return fetch.ChromiumGoUserAgent
+	}
+	return s.fetcher.GetUserAgent()
+}
+
+// SetUserAgent updates the User-Agent reported to servers for subsequent HTTP
+// requests, WebSockets, and navigator.userAgent, persisting it to the profile
+// store when present. Preset names (e.g. "chrome", "safari", "firefox",
+// "iphone", "chromiumgo") are resolved automatically. Passing "" or "default"
+// resets to ChromiumGoUserAgent and clears any stored override.
+func (s *Session) SetUserAgent(ua string) string {
+	trimmed := strings.TrimSpace(ua)
+	reset := trimmed == "" || strings.EqualFold(trimmed, "default")
+	var resolved string
+	if reset {
+		resolved = fetch.ChromiumGoUserAgent
+		if s.store != nil {
+			_ = s.store.Delete(s.ctx, "user_agent")
+		}
+	} else {
+		resolved = fetch.ResolveUserAgent(trimmed)
+		if s.store != nil {
+			_ = s.store.Set(s.ctx, "user_agent", resolved)
+		}
+	}
+	if s.fetcher != nil {
+		resolved = s.fetcher.SetUserAgent(resolved)
+	}
+	s.dirtyState = true
+	return resolved
 }
 
 // ToggleReaderMode switches the active tab between its original page and a

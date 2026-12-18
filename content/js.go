@@ -533,13 +533,21 @@ func (p *Page) executeScriptNode(ctx context.Context, s *dom.Node, fallbackName 
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(s.Get("type")), "module") {
-		code = transformESModule(code)
-		if strings.TrimSpace(code) == "" {
-			if srcAttr != "" {
-				_, _ = p.Runtime.Call("__loaded", id, true)
+		modURL := name
+		if srcAttr != "" && p.Base != nil {
+			if u, perr := url.Parse(srcAttr); perr == nil {
+				modURL = p.Base.ResolveReference(u).String()
 			}
-			return
 		}
+		p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
+		if err := p.executeESModule(ctx, code, modURL); err != nil {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("script-err(%s): %v", name, err))
+		}
+		p.Runtime.Eval(`globalThis.__currentScript = null; void 0;`, "")
+		if srcAttr != "" {
+			_, _ = p.Runtime.Call("__loaded", id, true)
+		}
+		return
 	}
 	p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
 	p.ScriptsRun++
@@ -703,9 +711,28 @@ func (p *Page) hostCall(a []any) (any, error) {
 	switch op {
 	case "url":
 		return p.URL, nil
+	case "esm":
+		if len(a) >= 3 && !p.skipExternalScripts {
+			baseStr := fmt.Sprint(a[1])
+			specStr := fmt.Sprint(a[2])
+			depURL := resolveModuleURL(baseStr, specStr)
+			if depURL != "" && !p.esmLoaded[depURL] {
+				base := p.Base
+				if bu, err := url.Parse(baseStr); err == nil && bu.Scheme != "" {
+					base = bu
+				}
+				if b, err := readRef(p.ctxOrBG(), base, depURL, p.fetcher); err == nil {
+					_ = p.executeESModule(p.ctxOrBG(), string(b), depURL)
+				}
+			}
+			return depURL, nil
+		}
+		return "", nil
 	case "userAgent":
-		if p.fetcher != nil && p.fetcher.UserAgent != "" {
-			return p.fetcher.UserAgent, nil
+		if p.fetcher != nil {
+			if ua := p.fetcher.GetUserAgent(); ua != "" {
+				return ua, nil
+			}
 		}
 		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ChromiumGo/0.1", nil
 	case "referrer":
@@ -833,9 +860,12 @@ func (p *Page) hostCall(a []any) (any, error) {
 							})
 							code := string(b)
 							if strings.EqualFold(strings.TrimSpace(n.Get("type")), "module") {
-								code = transformESModule(code)
-							}
-							if strings.TrimSpace(code) != "" {
+								p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
+								if eerr := p.executeESModule(ctx, code, resolved); eerr != nil {
+									p.Warnings = append(p.Warnings, fmt.Sprintf("script-err(%s): %v", srcAttr, eerr))
+								}
+								p.Runtime.Eval(`globalThis.__currentScript = null; void 0;`, "")
+							} else if strings.TrimSpace(code) != "" {
 								p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
 								p.ScriptsRun++
 								if eerr := p.Runtime.Eval(code, srcAttr); eerr != nil {
@@ -1695,8 +1725,10 @@ func (p *Page) handleWSOpen(id int, rawURL string, protos []string) {
 		return
 	}
 	hdr := make(http.Header)
-	if p.fetcher != nil && p.fetcher.UserAgent != "" {
-		hdr.Set("User-Agent", p.fetcher.UserAgent)
+	if p.fetcher != nil {
+		if ua := p.fetcher.GetUserAgent(); ua != "" {
+			hdr.Set("User-Agent", ua)
+		}
 	}
 	if p.Base != nil && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
 		hdr.Set("Origin", p.Base.Scheme+"://"+p.Base.Host)

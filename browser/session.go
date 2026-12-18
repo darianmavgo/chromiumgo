@@ -51,6 +51,7 @@ type StateSnapshot struct {
 	ReaderMode   bool             `json:"reader_mode,omitempty"`
 	AdBlock      bool             `json:"ad_block,omitempty"`
 	BlockedCount int64            `json:"blocked_count,omitempty"`
+	UserAgent    string           `json:"user_agent,omitempty"`
 	Bookmarks    []store.Bookmark `json:"bookmarks,omitempty"`
 }
 
@@ -550,9 +551,10 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 	st := s.store
 	histCopy := s.history.list()
 
+	ua := s.UserAgent()
 	s.Go(func() {
 		r := TabLoadResult{TabID: t.ID, Gen: gen, Kind: kind, Request: e.URL, Width: width}
-		if markup, ok := buildBuiltinHTML(e.URL, histCopy); ok {
+		if markup, ok := buildBuiltinHTML(e.URL, histCopy, ua); ok {
 			r.Page, r.Err = content.LoadHTMLWithOptions(ctx, e.URL, markup, content.Options{
 				ViewportWidth:  width,
 				ViewportHeight: height,
@@ -1618,6 +1620,7 @@ func (s *Session) Snapshot() StateSnapshot {
 		ReaderMode:   readerMode,
 		AdBlock:      adBlock,
 		BlockedCount: blockedCount,
+		UserAgent:    s.UserAgent(),
 		Bookmarks:    s.ListBookmarks(),
 	}
 }

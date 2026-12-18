@@ -101,9 +101,10 @@
   class EventTarget {
     addEventListener(type, cb, opts) {
       if (cb == null) return;
+      const self = this ?? g;
       const o = flags(opts);
       if (o.signal && o.signal.aborted) return;
-      const map = this[L] || (Object.defineProperty(this, L, { value: new Map() }), this[L]);
+      const map = self[L] || (Object.defineProperty(self, L, { value: new Map() }), self[L]);
       type = String(type);
       let list = map.get(type);
       if (!list) map.set(type, (list = []));
@@ -111,10 +112,11 @@
       if (list.some((l) => l.cb === cb && l.capture === capture)) return;
       const entry = { cb, capture, once: !!o.once, passive: !!o.passive, removed: false };
       list.push(entry);
-      if (o.signal) o.signal.addEventListener("abort", () => this.removeEventListener(type, cb, { capture }));
+      if (o.signal) o.signal.addEventListener("abort", () => self.removeEventListener(type, cb, { capture }));
     }
     removeEventListener(type, cb, opts) {
-      const map = this[L];
+      const self = this ?? g;
+      const map = self[L];
       if (!map) return;
       const list = map.get(String(type));
       if (!list) return;
@@ -123,9 +125,10 @@
       if (i >= 0) { list[i].removed = true; list.splice(i, 1); }
     }
     dispatchEvent(ev) {
+      const self = this ?? g;
       if (!(ev instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
       if (ev._dispatching) throw new DOMException("The event is already being dispatched.", "InvalidStateError");
-      return dispatch(this, ev);
+      return dispatch(self, ev);
     }
   }
   define(g, "EventTarget", EventTarget);

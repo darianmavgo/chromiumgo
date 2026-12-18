@@ -309,4 +309,126 @@
       return origExec.call(this, str);
     });
   }
+
+  // Standard Intl APIs (QuickJS omits ICU/Intl).
+  if (typeof globalThis.Intl === "undefined") {
+    const pickLocale = (loc) => {
+      if (Array.isArray(loc)) loc = loc[0];
+      return typeof loc === "string" && loc ? loc : "en-US";
+    };
+    const IntlObj = {
+      getCanonicalLocales(locs) {
+        if (!locs) return [];
+        const arr = Array.isArray(locs) ? locs : [locs];
+        return arr.map(String);
+      },
+      supportedValuesOf() { return []; },
+      Segmenter: class Segmenter {
+        constructor(loc, opts) {
+          this._locale = pickLocale(loc);
+          this._granularity = (opts && opts.granularity) || "grapheme";
+        }
+        resolvedOptions() { return { locale: this._locale, granularity: this._granularity }; }
+        segment(input) {
+          const s = String(input ?? "");
+          const gran = this._granularity;
+          const makeList = () => {
+            const out = [];
+            if (gran === "word") {
+              const re = /\w+|\s+|[^\w\s]+/g;
+              let m;
+              while ((m = re.exec(s)) !== null) {
+                out.push({ segment: m[0], index: m.index, input: s, isWordLike: /^\w+$/.test(m[0]) });
+              }
+            } else if (gran === "sentence") {
+              if (s.length) out.push({ segment: s, index: 0, input: s });
+            } else {
+              let idx = 0;
+              for (const ch of s) {
+                out.push({ segment: ch, index: idx, input: s });
+                idx += ch.length;
+              }
+            }
+            return out;
+          };
+          return {
+            [Symbol.iterator]() { return makeList()[Symbol.iterator](); },
+            containing(index) {
+              const list = makeList();
+              const i = Number(index) || 0;
+              for (const item of list) {
+                if (i >= item.index && i < item.index + item.segment.length) return item;
+              }
+              return undefined;
+            },
+          };
+        }
+      },
+      DateTimeFormat: class DateTimeFormat {
+        constructor(loc, opts) {
+          this._locale = pickLocale(loc);
+          this._opts = Object.assign({ timeZone: "UTC", calendar: "gregory", numberingSystem: "latn" }, opts || {});
+        }
+        format(d) {
+          const dt = d instanceof Date ? d : new Date(d ?? Date.now());
+          return isNaN(dt.getTime()) ? "Invalid Date" : dt.toISOString().slice(0, 10);
+        }
+        formatToParts(d) { return [{ type: "literal", value: this.format(d) }]; }
+        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      NumberFormat: class NumberFormat {
+        constructor(loc, opts) {
+          this._locale = pickLocale(loc);
+          this._opts = Object.assign({ style: "decimal", numberingSystem: "latn" }, opts || {});
+        }
+        format(n) { return String(Number(n)); }
+        formatToParts(n) { return [{ type: "integer", value: this.format(n) }]; }
+        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      RelativeTimeFormat: class RelativeTimeFormat {
+        constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
+        format(v, unit) { return `${v} ${unit}`; }
+        formatToParts(v, unit) { return [{ type: "literal", value: `${v} ${unit}` }]; }
+        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      PluralRules: class PluralRules {
+        constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
+        select(n) { return Number(n) === 1 ? "one" : "other"; }
+        resolvedOptions() { return Object.assign({ locale: this._locale, pluralCategories: ["one", "other"] }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      Collator: class Collator {
+        constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
+        compare(a, b) { a = String(a); b = String(b); return a < b ? -1 : a > b ? 1 : 0; }
+        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      ListFormat: class ListFormat {
+        constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
+        format(list) { return Array.from(list || []).join(", "); }
+        formatToParts(list) { return [{ type: "literal", value: this.format(list) }]; }
+        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      DisplayNames: class DisplayNames {
+        constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
+        of(code) { return String(code); }
+        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
+        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
+      },
+      Locale: class Locale {
+        constructor(tag) {
+          this.baseName = String(tag || "en-US");
+          const parts = this.baseName.split("-");
+          this.language = parts[0] || "en";
+          this.region = parts[1] || "US";
+        }
+        toString() { return this.baseName; }
+      },
+    };
+    define(globalThis, "Intl", IntlObj);
+  }
 })();
