@@ -2,10 +2,13 @@ package content
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/darianmavgo/chromiumgo/blink/dom"
 )
 
 func (p *Page) ensureModuleLoader() {
@@ -13,6 +16,7 @@ func (p *Page) ensureModuleLoader() {
 		return
 	}
 	p.esmLoaded = map[string]bool{}
+	p.loadImportMaps()
 	p.Runtime.SetModuleLoader(
 		func(moduleName string) (string, error) {
 			if p.skipExternalScripts {
@@ -50,10 +54,53 @@ func (p *Page) ensureModuleLoader() {
 	)
 }
 
+func (p *Page) loadImportMaps() {
+	if p.Doc == nil {
+		return
+	}
+	p.Doc.Walk(func(n *dom.Node) {
+		if n.Type != dom.TypeElement || n.Tag != "script" {
+			return
+		}
+		if !strings.EqualFold(strings.TrimSpace(n.Get("type")), "importmap") {
+			return
+		}
+		var im struct {
+			Imports map[string]string `json:"imports"`
+		}
+		if err := json.Unmarshal([]byte(n.TextContent()), &im); err == nil && len(im.Imports) > 0 {
+			if p.importMap == nil {
+				p.importMap = make(map[string]string, len(im.Imports))
+			}
+			for k, v := range im.Imports {
+				p.importMap[k] = v
+			}
+		}
+	})
+}
+
 func (p *Page) resolveModuleSpec(baseName, spec string) string {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return ""
+	}
+	if len(p.importMap) > 0 {
+		if mapped, ok := p.importMap[spec]; ok && mapped != "" {
+			spec = mapped
+		} else {
+			// Longest prefix match for trailing-slash importmap entries (e.g. "@pkg/": "https://.../").
+			bestLen := 0
+			bestMapped := ""
+			for k, v := range p.importMap {
+				if strings.HasSuffix(k, "/") && strings.HasPrefix(spec, k) && len(k) > bestLen {
+					bestLen = len(k)
+					bestMapped = v + spec[len(k):]
+				}
+			}
+			if bestMapped != "" {
+				spec = bestMapped
+			}
+		}
 	}
 	su, err := url.Parse(spec)
 	if err != nil {

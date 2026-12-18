@@ -192,6 +192,12 @@ func matchPseudo(p Pseudo, n, scope *dom.Node) bool {
 		return (n.Tag == "a" || n.Tag == "area") && n.HasAttr("href")
 	case "checked":
 		return n.Tag == "input" && n.HasAttr("checked") || n.Tag == "option" && n.HasAttr("selected")
+	case "defined":
+		return !strings.Contains(n.Tag, "-")
+	case "open":
+		return (n.Tag == "details" || n.Tag == "dialog") && n.HasAttr("open")
+	case "popover-open", "modal":
+		return false
 	case "disabled":
 		return isControl(n.Tag) && n.HasAttr("disabled")
 	case "enabled":

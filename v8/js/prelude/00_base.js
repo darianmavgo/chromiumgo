@@ -263,6 +263,7 @@
   });
 
   if (!Error.captureStackTrace) define(Error, "captureStackTrace", function (o) { try { o.stack = new Error().stack; } catch (e) {} });
+  if (typeof g.reportError !== "function") define(g, "reportError", function (e) { console.error(e); });
 
   // Accelerate large-string ASCII RegExp.prototype.test/exec with pure-Go coregex (SIMD + Lazy DFA).
   if (typeof __coregex === "function") {

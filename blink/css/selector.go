@@ -398,7 +398,7 @@ func (p *selParser) pseudo() (Pseudo, error) {
 		case "first-child", "last-child", "only-child", "first-of-type", "last-of-type",
 			"only-of-type", "empty", "root", "scope", "link", "any-link", "visited", "hover",
 			"active", "focus", "focus-visible", "focus-within", "target", "checked",
-			"disabled", "enabled", "placeholder-shown", "required", "optional",
+			"disabled", "enabled", "placeholder-shown", "required", "optional", "defined", "popover-open", "modal", "open",
 			"valid", "invalid", "read-only", "read-write", "indeterminate":
 			return ps, nil
 		}

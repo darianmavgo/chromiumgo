@@ -97,7 +97,7 @@ func New(opt Options) (*Runtime, error) {
 		r.console = func(string, string) {}
 	}
 	vm.SetMaxStackSize(8 << 20)
-	r.vm.SetMaxStackSize(1 << 20)
+	r.vm.SetMaxStackSize(128 << 10)
 	r.registerCore()
 	r.initWasmHost()
 	r.initCryptoHost()
@@ -360,7 +360,12 @@ func (r *Runtime) report(err error) {
 
 // Post queues fn to run on the owner goroutine as a task. It is safe from
 // any goroutine. Pair it with Begin so Settle waits for it.
-func (r *Runtime) Post(fn func()) { r.posted <- fn }
+func (r *Runtime) Post(fn func()) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.posted <- fn
+}
 
 // Begin marks work in flight on another goroutine that will Post its
 // result; Settle waits for it. The posted function must call Done.

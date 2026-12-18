@@ -104,6 +104,7 @@ type Page struct {
 	wallClock           bool
 	esmLoaded           map[string]bool
 	esmBase             string
+	importMap           map[string]string
 }
 
 // Render loads raw (an http(s) URL, a file URL, or a filesystem path) and
