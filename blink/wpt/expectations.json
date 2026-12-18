@@ -1,0 +1,26 @@
+{
+  "dom-nodes.html": {
+    "createElement and appendChild": "PASS",
+    "insertBefore and removeChild": "PASS",
+    "DocumentFragment moves children": "PASS",
+    "classList add/remove/toggle": "PASS",
+    "innerHTML parse and serialize": "PASS"
+  },
+  "dom-events.html": {
+    "capture then bubble order": "PASS",
+    "stopPropagation halts bubbling": "PASS",
+    "preventDefault sets defaultPrevented": "PASS",
+    "once listener fires only once": "PASS"
+  },
+  "selectors.html": {
+    ":scope matches only scoped descendants": "PASS",
+    ":is and :not combinators": "PASS",
+    "attribute substring operators": "PASS",
+    "adjacent and general sibling combinators": "PASS"
+  },
+  "css-layout.html": {
+    "border-box width includes padding and border": "PASS",
+    "flex-shrink 0 preserves full item width": "PASS",
+    "CSS custom properties var() cascade": "PASS"
+  }
+}

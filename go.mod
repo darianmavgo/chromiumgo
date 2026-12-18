@@ -1,6 +1,6 @@
 module github.com/darianmavgo/chromiumgo
 
-go 1.26.0
+go 1.27.1
 
 require (
 	github.com/jezek/xgb v1.1.1
@@ -12,6 +12,8 @@ require (
 )
 
 require (
+	github.com/coregx/ahocorasick v0.3.1 // indirect
+	github.com/coregx/coregex v0.12.30 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

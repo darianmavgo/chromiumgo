@@ -274,7 +274,9 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if k == "id" || k == "class" {
 			d.invalidateIdx()
 		}
-		if sc, ok := d.host.(interface{ StyleChanged() }); ok && (k == "class" || k == "id" || k == "style") {
+		if sc, ok := d.host.(interface{ StyleChangedNode(*dom.Node) }); ok && (k == "class" || k == "id" || k == "style") {
+			sc.StyleChangedNode(n)
+		} else if sc, ok := d.host.(interface{ StyleChanged() }); ok && (k == "class" || k == "id" || k == "style") {
 			sc.StyleChanged()
 		} else {
 			d.host.Changed()
@@ -286,7 +288,9 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if k == "id" || k == "class" {
 			d.invalidateIdx()
 		}
-		if sc, ok := d.host.(interface{ StyleChanged() }); ok && (k == "class" || k == "id" || k == "style") {
+		if sc, ok := d.host.(interface{ StyleChangedNode(*dom.Node) }); ok && (k == "class" || k == "id" || k == "style") {
+			sc.StyleChangedNode(n)
+		} else if sc, ok := d.host.(interface{ StyleChanged() }); ok && (k == "class" || k == "id" || k == "style") {
 			sc.StyleChanged()
 		} else {
 			d.host.Changed()
@@ -352,7 +356,9 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if changed {
 			n.SetAttr("class", next)
 			d.invalidateIdx()
-			if sc, ok := d.host.(interface{ StyleChanged() }); ok {
+			if sc, ok := d.host.(interface{ StyleChangedNode(*dom.Node) }); ok {
+				sc.StyleChangedNode(n)
+			} else if sc, ok := d.host.(interface{ StyleChanged() }); ok {
 				sc.StyleChanged()
 			} else {
 				d.host.Changed()

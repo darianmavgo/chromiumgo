@@ -1,0 +1,596 @@
+package skia
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"image"
+	"image/color"
+	"io"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+func isSVG(b []byte) bool {
+	s := bytes.TrimSpace(b)
+	s = bytes.TrimPrefix(s, []byte{0xef, 0xbb, 0xbf})
+	s = bytes.TrimSpace(s)
+	if len(s) < 4 || s[0] != '<' {
+		return false
+	}
+	if len(s) > 512 {
+		s = s[:512]
+	}
+	low := strings.ToLower(string(s))
+	return strings.Contains(low, "<svg")
+}
+
+// DecodeSVG rasterizes a basic SVG document (rect, circle, ellipse, polygon, path,
+// gradients) into an *image.NRGBA in pure Go (CGO_ENABLED=0).
+func DecodeSVG(b []byte) (image.Image, string, error) {
+	dec := xml.NewDecoder(bytes.NewReader(b))
+	dec.Strict = false
+
+	w, h := 0.0, 0.0
+	vbX, vbY, vbW, vbH := 0.0, 0.0, 0.0, 0.0
+	hasVB := false
+
+	type svgShape struct {
+		tag   string
+		attrs map[string]string
+		fill  string
+		op    float64
+	}
+	var shapes []svgShape
+	gradColors := map[string]color.NRGBA{}
+	var curGradID string
+
+	type groupState struct {
+		fill string
+		op   float64
+	}
+	stack := []groupState{{fill: "#000000", op: 1.0}}
+	sawSVG := false
+
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if sawSVG {
+				break
+			}
+			return nil, "", err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			tag := strings.ToLower(t.Name.Local)
+			attrs := make(map[string]string, len(t.Attr))
+			for _, a := range t.Attr {
+				attrs[strings.ToLower(a.Name.Local)] = strings.TrimSpace(a.Value)
+			}
+			// Also extract inline style fill/stop-color/opacity.
+			if st := attrs["style"]; st != "" {
+				for _, decl := range strings.Split(st, ";") {
+					k, v, ok := strings.Cut(decl, ":")
+					if ok {
+						k = strings.ToLower(strings.TrimSpace(k))
+						v = strings.TrimSpace(v)
+						if _, exists := attrs[k]; !exists {
+							attrs[k] = v
+						}
+					}
+				}
+			}
+			cur := stack[len(stack)-1]
+			next := cur
+			if f := attrs["fill"]; f != "" {
+				next.fill = f
+			}
+			if opStr := attrs["opacity"]; opStr != "" {
+				if v, err := strconv.ParseFloat(opStr, 64); err == nil {
+					next.op *= clamp01(v)
+				}
+			}
+			if opStr := attrs["fill-opacity"]; opStr != "" {
+				if v, err := strconv.ParseFloat(opStr, 64); err == nil {
+					next.op *= clamp01(v)
+				}
+			}
+			stack = append(stack, next)
+
+			switch tag {
+			case "svg":
+				sawSVG = true
+				w = parseSVGLen(attrs["width"])
+				h = parseSVGLen(attrs["height"])
+				if vb := attrs["viewbox"]; vb != "" {
+					nums := parseSVGNums(vb)
+					if len(nums) == 4 && nums[2] > 0 && nums[3] > 0 {
+						vbX, vbY, vbW, vbH = nums[0], nums[1], nums[2], nums[3]
+						hasVB = true
+					}
+				}
+			case "lineargradient", "radialgradient":
+				curGradID = attrs["id"]
+			case "stop":
+				if curGradID != "" {
+					if _, exists := gradColors[curGradID]; !exists {
+						if c, ok := parseSVGColor(attrs["stop-color"]); ok {
+							gradColors[curGradID] = c
+						}
+					}
+				}
+			case "rect", "circle", "ellipse", "polygon", "path":
+				shapes = append(shapes, svgShape{tag: tag, attrs: attrs, fill: next.fill, op: next.op})
+			}
+		case xml.EndElement:
+			tag := strings.ToLower(t.Name.Local)
+			if tag == "lineargradient" || tag == "radialgradient" {
+				curGradID = ""
+			}
+			if len(stack) > 1 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+
+	if !sawSVG {
+		return nil, "", errors.New("skia: not an svg")
+	}
+	if w <= 0 && hasVB {
+		w = vbW
+	}
+	if h <= 0 && hasVB {
+		h = vbH
+	}
+	if w <= 0 {
+		w = 48
+	}
+	if h <= 0 {
+		h = 48
+	}
+	if w > 1024 {
+		h = h * 1024 / w
+		w = 1024
+	}
+	if h > 1024 {
+		w = w * 1024 / h
+		h = 1024
+	}
+	iw, ih := max(int(math.Ceil(w)), 1), max(int(math.Ceil(h)), 1)
+	img := image.NewNRGBA(image.Rect(0, 0, iw, ih))
+
+	sx, sy := 1.0, 1.0
+	if hasVB && vbW > 0 && vbH > 0 {
+		sx = float64(iw) / vbW
+		sy = float64(ih) / vbH
+	}
+	tx := func(x float64) float64 { return (x - vbX) * sx }
+	ty := func(y float64) float64 { return (y - vbY) * sy }
+
+	for _, sh := range shapes {
+		if strings.EqualFold(sh.fill, "none") || strings.EqualFold(sh.fill, "transparent") {
+			continue
+		}
+		var col color.NRGBA
+		if strings.HasPrefix(strings.ToLower(sh.fill), "url(#") {
+			id := strings.TrimSuffix(sh.fill[5:], ")")
+			if gc, ok := gradColors[id]; ok {
+				col = gc
+			} else {
+				col = color.NRGBA{R: 66, G: 133, B: 244, A: 255}
+			}
+		} else if c, ok := parseSVGColor(sh.fill); ok {
+			col = c
+		} else {
+			continue
+		}
+		col.A = uint8(math.Round(float64(col.A) * clamp01(sh.op)))
+		if col.A == 0 {
+			continue
+		}
+		switch sh.tag {
+		case "rect":
+			rx := parseSVGLen(sh.attrs["x"])
+			ry := parseSVGLen(sh.attrs["y"])
+			rw := parseSVGLen(sh.attrs["width"])
+			rh := parseSVGLen(sh.attrs["height"])
+			rad := parseSVGLen(sh.attrs["rx"]) * sx
+			if rad > 0.5 {
+				FillRoundedRect(img, tx(rx), ty(ry), rw*sx, rh*sy, rad, col)
+			} else {
+				FillRect(img, tx(rx), ty(ry), rw*sx, rh*sy, col)
+			}
+		case "circle":
+			cx := tx(parseSVGLen(sh.attrs["cx"]))
+			cy := ty(parseSVGLen(sh.attrs["cy"]))
+			r := parseSVGLen(sh.attrs["r"]) * math.Min(sx, sy)
+			fillEllipse(img, cx, cy, r, r, col)
+		case "ellipse":
+			cx := tx(parseSVGLen(sh.attrs["cx"]))
+			cy := ty(parseSVGLen(sh.attrs["cy"]))
+			rx := parseSVGLen(sh.attrs["rx"]) * sx
+			ry := parseSVGLen(sh.attrs["ry"]) * sy
+			fillEllipse(img, cx, cy, rx, ry, col)
+		case "polygon":
+			nums := parseSVGNums(sh.attrs["points"])
+			var pts [][2]float64
+			for i := 0; i+1 < len(nums); i += 2 {
+				pts = append(pts, [2]float64{tx(nums[i]), ty(nums[i+1])})
+			}
+			if len(pts) >= 3 {
+				fillPolygons(img, [][][2]float64{pts}, col)
+			}
+		case "path":
+			polys := flattenSVGPath(sh.attrs["d"], tx, ty)
+			if len(polys) > 0 {
+				fillPolygons(img, polys, col)
+			}
+		}
+	}
+	return img, "svg", nil
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func parseSVGLen(s string) float64 {
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(s, "px")
+	s = strings.TrimSuffix(s, "pt")
+	v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	return v
+}
+
+func parseSVGNums(s string) []float64 {
+	var out []float64
+	n := len(s)
+	i := 0
+	for i < n {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == ',') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		if s[i] == '+' || s[i] == '-' {
+			i++
+		}
+		hasDot := false
+		for i < n {
+			c := s[i]
+			if c >= '0' && c <= '9' {
+				i++
+			} else if c == '.' && !hasDot {
+				hasDot = true
+				i++
+			} else if (c == 'e' || c == 'E') && i > start {
+				i++
+				if i < n && (s[i] == '+' || s[i] == '-') {
+					i++
+				}
+			} else {
+				break
+			}
+		}
+		if i == start {
+			i++
+			continue
+		}
+		if v, err := strconv.ParseFloat(s[start:i], 64); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func parseSVGColor(s string) (color.NRGBA, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || s == "none" || s == "transparent" {
+		return color.NRGBA{}, false
+	}
+	if strings.HasPrefix(s, "#") {
+		h := s[1:]
+		switch len(h) {
+		case 3:
+			r, err1 := strconv.ParseUint(h[0:1]+h[0:1], 16, 8)
+			g, err2 := strconv.ParseUint(h[1:2]+h[1:2], 16, 8)
+			b, err3 := strconv.ParseUint(h[2:3]+h[2:3], 16, 8)
+			if err1 == nil && err2 == nil && err3 == nil {
+				return color.NRGBA{uint8(r), uint8(g), uint8(b), 255}, true
+			}
+		case 6:
+			r, err1 := strconv.ParseUint(h[0:2], 16, 8)
+			g, err2 := strconv.ParseUint(h[2:4], 16, 8)
+			b, err3 := strconv.ParseUint(h[4:6], 16, 8)
+			if err1 == nil && err2 == nil && err3 == nil {
+				return color.NRGBA{uint8(r), uint8(g), uint8(b), 255}, true
+			}
+		}
+	}
+	switch s {
+	case "black", "currentcolor":
+		return color.NRGBA{0, 0, 0, 255}, true
+	case "white":
+		return color.NRGBA{255, 255, 255, 255}, true
+	case "red":
+		return color.NRGBA{255, 0, 0, 255}, true
+	case "green":
+		return color.NRGBA{0, 128, 0, 255}, true
+	case "blue":
+		return color.NRGBA{0, 0, 255, 255}, true
+	case "yellow":
+		return color.NRGBA{255, 255, 0, 255}, true
+	case "gray", "grey":
+		return color.NRGBA{128, 128, 128, 255}, true
+	}
+	return color.NRGBA{}, false
+}
+
+func fillEllipse(dst *image.NRGBA, cx, cy, rx, ry float64, c color.NRGBA) {
+	if rx <= 0 || ry <= 0 {
+		return
+	}
+	b := dst.Bounds()
+	y0 := max(int(math.Floor(cy-ry)), b.Min.Y)
+	y1 := min(int(math.Ceil(cy+ry)), b.Max.Y)
+	for y := y0; y < y1; y++ {
+		dy := (float64(y) + 0.5 - cy) / ry
+		if dy*dy >= 1 {
+			continue
+		}
+		dx := rx * math.Sqrt(1-dy*dy)
+		x0 := max(int(math.Floor(cx-dx)), b.Min.X)
+		x1 := min(int(math.Ceil(cx+dx)), b.Max.X)
+		for x := x0; x < x1; x++ {
+			blendPixel(dst, x, y, c)
+		}
+	}
+}
+
+func blendPixel(dst *image.NRGBA, x, y int, c color.NRGBA) {
+	off := dst.PixOffset(x, y)
+	if c.A == 255 {
+		dst.Pix[off], dst.Pix[off+1], dst.Pix[off+2], dst.Pix[off+3] = c.R, c.G, c.B, 255
+		return
+	}
+	sa := uint32(c.A)
+	inv := 255 - sa
+	dst.Pix[off] = uint8((uint32(c.R)*sa + uint32(dst.Pix[off])*inv) / 255)
+	dst.Pix[off+1] = uint8((uint32(c.G)*sa + uint32(dst.Pix[off+1])*inv) / 255)
+	dst.Pix[off+2] = uint8((uint32(c.B)*sa + uint32(dst.Pix[off+2])*inv) / 255)
+	dst.Pix[off+3] = uint8(min(255, int(sa)+int(dst.Pix[off+3])*int(inv)/255))
+}
+
+func fillPolygons(dst *image.NRGBA, polys [][][2]float64, c color.NRGBA) {
+	b := dst.Bounds()
+	minY, maxY := float64(b.Max.Y), float64(b.Min.Y)
+	for _, p := range polys {
+		for _, pt := range p {
+			if pt[1] < minY {
+				minY = pt[1]
+			}
+			if pt[1] > maxY {
+				maxY = pt[1]
+			}
+		}
+	}
+	y0 := max(int(math.Floor(minY)), b.Min.Y)
+	y1 := min(int(math.Ceil(maxY)), b.Max.Y)
+	var xs []float64
+	for y := y0; y < y1; y++ {
+		sy := float64(y) + 0.5
+		xs = xs[:0]
+		for _, poly := range polys {
+			n := len(poly)
+			for i := 0; i < n; i++ {
+				p1 := poly[i]
+				p2 := poly[(i+1)%n]
+				if (p1[1] <= sy && p2[1] > sy) || (p2[1] <= sy && p1[1] > sy) {
+					t := (sy - p1[1]) / (p2[1] - p1[1])
+					xs = append(xs, p1[0]+t*(p2[0]-p1[0]))
+				}
+			}
+		}
+		if len(xs) < 2 {
+			continue
+		}
+		sort.Float64s(xs)
+		for i := 0; i+1 < len(xs); i += 2 {
+			x0 := max(int(math.Floor(xs[i])), b.Min.X)
+			x1 := min(int(math.Ceil(xs[i+1])), b.Max.X)
+			for x := x0; x < x1; x++ {
+				blendPixel(dst, x, y, c)
+			}
+		}
+	}
+}
+
+func flattenSVGPath(d string, tx, ty func(float64) float64) [][][2]float64 {
+	var polys [][][2]float64
+	var cur [][2]float64
+	var cx, cy, sx, sy float64
+	flush := func() {
+		if len(cur) >= 3 {
+			polys = append(polys, cur)
+		}
+		cur = nil
+	}
+	i, n := 0, len(d)
+	var cmd byte
+	readNum := func() (float64, bool) {
+		for i < n && (d[i] == ' ' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r' || d[i] == ',') {
+			i++
+		}
+		if i >= n {
+			return 0, false
+		}
+		start := i
+		if d[i] == '+' || d[i] == '-' {
+			i++
+		}
+		hasDot := false
+		for i < n {
+			c := d[i]
+			if c >= '0' && c <= '9' {
+				i++
+			} else if c == '.' && !hasDot {
+				hasDot = true
+				i++
+			} else if (c == 'e' || c == 'E') && i > start {
+				i++
+				if i < n && (d[i] == '+' || d[i] == '-') {
+					i++
+				}
+			} else {
+				break
+			}
+		}
+		if i == start {
+			return 0, false
+		}
+		v, err := strconv.ParseFloat(d[start:i], 64)
+		return v, err == nil
+	}
+	for i < n {
+		for i < n && (d[i] == ' ' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r' || d[i] == ',') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		if (d[i] >= 'A' && d[i] <= 'Z') || (d[i] >= 'a' && d[i] <= 'z') {
+			cmd = d[i]
+			i++
+		}
+		switch cmd {
+		case 'M', 'm':
+			x, ok1 := readNum()
+			y, ok2 := readNum()
+			if !(ok1 && ok2) {
+				i++
+				continue
+			}
+			flush()
+			if cmd == 'm' {
+				cx += x
+				cy += y
+				cmd = 'l'
+			} else {
+				cx, cy = x, y
+				cmd = 'L'
+			}
+			sx, sy = cx, cy
+			cur = append(cur, [2]float64{tx(cx), ty(cy)})
+		case 'L', 'l':
+			x, ok1 := readNum()
+			y, ok2 := readNum()
+			if !(ok1 && ok2) {
+				i++
+				continue
+			}
+			if cmd == 'l' {
+				cx += x
+				cy += y
+			} else {
+				cx, cy = x, y
+			}
+			cur = append(cur, [2]float64{tx(cx), ty(cy)})
+		case 'H', 'h':
+			x, ok := readNum()
+			if !ok {
+				i++
+				continue
+			}
+			if cmd == 'h' {
+				cx += x
+			} else {
+				cx = x
+			}
+			cur = append(cur, [2]float64{tx(cx), ty(cy)})
+		case 'V', 'v':
+			y, ok := readNum()
+			if !ok {
+				i++
+				continue
+			}
+			if cmd == 'v' {
+				cy += y
+			} else {
+				cy = y
+			}
+			cur = append(cur, [2]float64{tx(cx), ty(cy)})
+		case 'C', 'c':
+			x1, ok1 := readNum()
+			y1, ok2 := readNum()
+			x2, ok3 := readNum()
+			y2, ok4 := readNum()
+			x3, ok5 := readNum()
+			y3, ok6 := readNum()
+			if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6) {
+				i++
+				continue
+			}
+			if cmd == 'c' {
+				x1 += cx
+				y1 += cy
+				x2 += cx
+				y2 += cy
+				x3 += cx
+				y3 += cy
+			}
+			x0, y0 := cx, cy
+			for step := 1; step <= 8; step++ {
+				t := float64(step) / 8.0
+				u := 1 - t
+				px := u*u*u*x0 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
+				py := u*u*u*y0 + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+				cur = append(cur, [2]float64{tx(px), ty(py)})
+			}
+			cx, cy = x3, y3
+		case 'Q', 'q':
+			x1, ok1 := readNum()
+			y1, ok2 := readNum()
+			x2, ok3 := readNum()
+			y2, ok4 := readNum()
+			if !(ok1 && ok2 && ok3 && ok4) {
+				i++
+				continue
+			}
+			if cmd == 'q' {
+				x1 += cx
+				y1 += cy
+				x2 += cx
+				y2 += cy
+			}
+			x0, y0 := cx, cy
+			for step := 1; step <= 6; step++ {
+				t := float64(step) / 6.0
+				u := 1 - t
+				px := u*u*x0 + 2*u*t*x1 + t*t*x2
+				py := u*u*y0 + 2*u*t*y1 + t*t*y2
+				cur = append(cur, [2]float64{tx(px), ty(py)})
+			}
+			cx, cy = x2, y2
+		case 'Z', 'z':
+			cx, cy = sx, sy
+			flush()
+		default:
+			i++
+		}
+	}
+	flush()
+	return polys
+}

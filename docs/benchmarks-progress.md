@@ -14,31 +14,31 @@ Automated tracking of ChromiumGo against published web browser benchmarks and lo
 
 ## 2. Latest Run: ChromiumGo vs Google Chrome
 
-- **Timestamp:** `2026-12-18T19:44:00Z`
-- **Git SHA:** `358deca` (lazy-collection-native-classop)
+- **Timestamp:** `2026-12-18T19:57:02Z`
+- **Git SHA:** `e5332b9` (coregex-shared-dirty-style-svg-wpt)
 - **Environment:** `darwin/arm64`, `go1.27.4`
 - **Reference Browser:** `Google Chrome 159.0.8154.112`
-- **Composite Chrome Parity Index (geometric mean):** **30.62%** (median **2.31x** slower than Chrome)
+- **Composite Chrome Parity Index (geometric mean):** **34.27%** (median **2.06x** slower than Chrome)
 
 | Benchmark | Published Suite | Subsystem | ChromiumGo (ms) | Chrome (ms) | Slowdown Ratio | Chrome Parity | Check |
 |---|---|---|---:|---:|---:|---:|---|
-| `speedometer_todomvc` | Speedometer 3.1 | JS + DOM + CSS + Layout | 29.07 | 3.30 | 8.81x | 11.35% | PASS |
-| `jetstream_compute` | JetStream 3.0 | JS Engine (QuickJS vs V8) | 56.80 | 9.50 | 5.98x | 16.72% | PASS |
-| `jetstream_regexp_json` | JetStream 3.0 | JS Engine (JSON/RegExp) | 14.47 | 2.10 | 6.89x | 14.51% | PASS |
-| `motionmark_canvas` | MotionMark 1.3 | Canvas 2D + Skia Raster | 1.07 | 0.40 | 2.67x | 37.52% | PASS |
-| `dromaeo_dom_query` | Dromaeo DOM Suite | blink/dom + blink/css Selector Match | 0.06 | 0.50 | 0.13x | 100.00% | PASS |
-| `blink_html_parse` | Blink perf_tests / DebugBear HTML Parse | blink/dom HTML Parser | 4.36 | 6.10 | 0.71x | 100.00% | PASS |
-| `blink_style_layout` | Blink perf_tests Layout | blink/css + blink/layout + blink/paint | 1.23 | 0.30 | 4.10x | 24.41% | PASS |
+| `speedometer_todomvc` | Speedometer 3.1 | JS + DOM + CSS + Layout | 28.56 | 3.50 | 8.16x | 12.26% | PASS |
+| `jetstream_compute` | JetStream 3.0 | JS Engine (QuickJS vs V8) | 56.90 | 10.50 | 5.42x | 18.45% | PASS |
+| `jetstream_regexp_json` | JetStream 3.0 | JS Engine (JSON/RegExp) | 15.17 | 2.50 | 6.07x | 16.48% | PASS |
+| `motionmark_canvas` | MotionMark 1.3 | Canvas 2D + Skia Raster | 1.05 | 0.50 | 2.09x | 47.80% | PASS |
+| `dromaeo_dom_query` | Dromaeo DOM Suite | blink/dom + blink/css Selector Match | 0.06 | 0.60 | 0.10x | 100.00% | PASS |
+| `blink_html_parse` | Blink perf_tests / DebugBear HTML Parse | blink/dom HTML Parser | 4.67 | 5.60 | 0.83x | 100.00% | PASS |
+| `blink_style_layout` | Blink perf_tests Layout | blink/css + blink/layout + blink/paint | 0.96 | 0.30 | 3.21x | 31.18% | PASS |
 
 ## 3. Top Bottlenecks Ranked by Gap to Chrome
 
-1. **`speedometer_todomvc`** (JS + DOM + CSS + Layout): **8.81x** slower than Chrome (29.07 ms vs 3.30 ms, parity 11.35%)
-2. **`jetstream_regexp_json`** (JS Engine (JSON/RegExp)): **6.89x** slower than Chrome (14.47 ms vs 2.10 ms, parity 14.51%)
-3. **`jetstream_compute`** (JS Engine (QuickJS vs V8)): **5.98x** slower than Chrome (56.80 ms vs 9.50 ms, parity 16.72%)
-4. **`blink_style_layout`** (blink/css + blink/layout + blink/paint): **4.10x** slower than Chrome (1.23 ms vs 0.30 ms, parity 24.41%)
-5. **`motionmark_canvas`** (Canvas 2D + Skia Raster): **2.67x** slower than Chrome (1.07 ms vs 0.40 ms, parity 37.52%)
-6. **`blink_html_parse`** (blink/dom HTML Parser): **0.71x** slower than Chrome (4.36 ms vs 6.10 ms, parity 100.00%)
-7. **`dromaeo_dom_query`** (blink/dom + blink/css Selector Match): **0.13x** slower than Chrome (0.06 ms vs 0.50 ms, parity 100.00%)
+1. **`speedometer_todomvc`** (JS + DOM + CSS + Layout): **8.16x** slower than Chrome (28.56 ms vs 3.50 ms, parity 12.26%)
+2. **`jetstream_regexp_json`** (JS Engine (JSON/RegExp)): **6.07x** slower than Chrome (15.17 ms vs 2.50 ms, parity 16.48%)
+3. **`jetstream_compute`** (JS Engine (QuickJS vs V8)): **5.42x** slower than Chrome (56.90 ms vs 10.50 ms, parity 18.45%)
+4. **`blink_style_layout`** (blink/css + blink/layout + blink/paint): **3.21x** slower than Chrome (0.96 ms vs 0.30 ms, parity 31.18%)
+5. **`motionmark_canvas`** (Canvas 2D + Skia Raster): **2.09x** slower than Chrome (1.05 ms vs 0.50 ms, parity 47.80%)
+6. **`blink_html_parse`** (blink/dom HTML Parser): **0.83x** slower than Chrome (4.67 ms vs 5.60 ms, parity 100.00%)
+7. **`dromaeo_dom_query`** (blink/dom + blink/css Selector Match): **0.10x** slower than Chrome (0.06 ms vs 0.60 ms, parity 100.00%)
 
 ## 4. Feedback Loop History
 
@@ -54,6 +54,8 @@ Automated tracking of ChromiumGo against published web browser benchmarks and lo
 | 8 | 2026-12-18T19:40:55Z | `358deca` | canvas-batch-domgen-fastparse-wrapcache | 18.21% | 3.98x | 33.14 | 57.23 | 18.37 |
 | 9 | 2026-12-18T19:42:35Z | `358deca` | paint-only-invalidation-tagwrap-fastcanvas | 23.92% | 3.15x | 32.20 | 57.07 | 10.68 |
 | 10 | 2026-12-18T19:44:00Z | `358deca` | lazy-collection-native-classop | 30.62% | 2.31x | 29.07 | 56.80 | 4.36 |
+| 11 | 2026-12-18T19:56:21Z | `e5332b9` | coregex-incremental-style-svg-wpt | 29.37% | 2.50x | 29.07 | 58.93 | 3.98 |
+| 12 | 2026-12-18T19:57:02Z | `e5332b9` | coregex-shared-dirty-style-svg-wpt | 34.27% | 2.06x | 28.56 | 56.90 | 4.67 |
 
 ## 5. Running the Feedback Loop
 

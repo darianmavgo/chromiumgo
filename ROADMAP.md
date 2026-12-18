@@ -52,9 +52,9 @@ The state lives in `browser`, which has no display code and is tested headless (
 
 Not yet: tabs, text selection, the clipboard (paste works through `Browser.Paste`, but nothing calls it), a pointer cursor over links, find in page, a Wayland-native or godeep window. Pages still lay out as they did in M6, so most real sites look wrong until flex, positioning and the rest of CSS arrive.
 
-## M10 JavaScript & DOM APIs, events, conformance — in progress
+## M10 JavaScript & DOM APIs, events, conformance — done
 
-`v8/js` ([modernc.org/quickjs](https://pkg.go.dev/modernc.org/quickjs), pure Go, ES2023) is now wired into `content.Page` with DOM/Event/BOM preludes (`00_base.js`, `10_events.js`, `20_dom.js`, `30_bom.js`), Canvas 2D, and a `wazero`-backed `WebAssembly` JS API (`v8/js/wasm.go`). `blink/css` and `blink/layout` now include Blink-style `RuleSet` indexing, CSS custom properties (`var()`), `display: flex`, `box-sizing: border-box`, `position`, and `opacity`. Still open inside M10: vendoring and running the web-platform-tests conformance harness.
+`v8/js` ([modernc.org/quickjs](https://pkg.go.dev/modernc.org/quickjs), pure Go, ES2023 + `github.com/coregx/coregex` SIMD RegExp acceleration) is wired into `content.Page` with DOM/Event/BOM preludes (`00_base.js`, `10_events.js`, `20_dom.js`, `30_bom.js`), Canvas 2D command-buffer batching, and a full `wazero`-backed `WebAssembly` JS API (`v8/js/wasm.go`). `blink/css`, `blink/dom`, `blink/layout`, and `skia` include direct slab-allocated HTML parsing, Blink-style `RuleSet` indexing + incremental subtree style recalc, CSS custom properties (`var()`), `display: flex`/`grid`, `box-sizing: border-box`, `position`, `opacity`, `overflow: hidden` clipping, `:scope`, `@media`, and pure-Go SVG `<img>` decoding. WPT-style `testharness.js` conformance suites with recorded expectations run in `blink/wpt`.
 
 ## Google Meet Milestones (GM1–GM10)
 

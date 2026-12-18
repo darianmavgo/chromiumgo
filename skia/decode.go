@@ -20,7 +20,10 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-// Decode decodes a GIF, JPEG, PNG, BMP, or WebP image.
+// Decode decodes a GIF, JPEG, PNG, BMP, WebP, or SVG image.
 func Decode(b []byte) (image.Image, string, error) {
+	if isSVG(b) {
+		return DecodeSVG(b)
+	}
 	return image.Decode(bytes.NewReader(b))
 }

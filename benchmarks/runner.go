@@ -220,9 +220,12 @@ func runChromeCase(ctx context.Context, chromePath, pageURL string) (BenchOut, e
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, chromePath,
-		"--headless",
+		"--headless=old",
 		"--no-sandbox",
 		"--disable-gpu",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--window-position=-2400,-2400",
 		"--disable-dev-shm-usage",
 		"--dump-dom",
 		pageURL,

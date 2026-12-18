@@ -92,6 +92,7 @@ type Page struct {
 	cookies             map[string]string
 	localStorage        map[string]string
 	stylesDirty         bool
+	dirtyStyleNodes     []*dom.Node
 	boxDirty            bool
 	lastBox             *layout.Box
 	lastWidth           float64

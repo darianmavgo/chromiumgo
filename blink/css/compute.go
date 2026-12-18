@@ -228,6 +228,144 @@ func onlyClassOrEmpty(n *dom.Node) bool {
 	}
 }
 
+// HasPositional reports whether the RuleSet contains sibling or structural
+// positional selectors (:first-child, :nth-child, +, ~) that prevent
+// subtree-local incremental style recalculation.
+func (rs *RuleSet) HasPositional() bool { return rs != nil && rs.hasPositional }
+
+// ApplySubtree recomputes styles for root and its descendants in place inside
+// out using sibling style sharing, returning true if any layout-affecting property changed.
+func (rs *RuleSet) ApplySubtree(root *dom.Node, parent *Style, out map[*dom.Node]*Style) (layoutChanged bool) {
+	if root == nil || out == nil {
+		return false
+	}
+	return rs.ApplyDirtyNodes([]*dom.Node{root}, out)
+}
+
+// ApplyDirtyNodes recomputes styles for a batch of dirty subtrees in place inside
+// out with cross-subtree style sharing, returning true if any layout-affecting
+// property changed.
+func (rs *RuleSet) ApplyDirtyNodes(nodes []*dom.Node, out map[*dom.Node]*Style) (layoutChanged bool) {
+	if len(nodes) == 0 || out == nil {
+		return false
+	}
+	var cand []Rule
+	share := make(map[shareKey]shareEntry, 16)
+	parentCanonMap := make(map[*Style]uint32, 8)
+	var nextCanon uint32 = 1
+
+	var walk func(*dom.Node, *Style, uint32)
+	walk = func(n *dom.Node, par *Style, parCanon uint32) {
+		if par == nil {
+			par = Initial()
+		}
+		next := par
+		curCanon := parCanon
+		if n.Type == dom.TypeElement {
+			shareable := onlyClassOrEmpty(n)
+			var sk shareKey
+			if shareable {
+				sk = shareKey{parentCanon: parCanon, tag: n.Tag, class: n.Attr["class"]}
+				if ent, ok := share[sk]; ok {
+					oldSt := out[n]
+					out[n] = ent.st
+					if !ent.st.LayoutEqual(oldSt) {
+						layoutChanged = true
+					}
+					next = ent.st
+					curCanon = ent.canon
+					for _, c := range n.Children {
+						walk(c, next, curCanon)
+					}
+					return
+				}
+			}
+			cand = cand[:0]
+			cand = append(cand, rs.universal...)
+			if tagRules := rs.byTag[n.Tag]; len(tagRules) > 0 {
+				cand = append(cand, tagRules...)
+			}
+			if id := n.Get("id"); id != "" {
+				if idRules := rs.byID[id]; len(idRules) > 0 {
+					cand = append(cand, idRules...)
+				}
+			}
+			if clsAttr := n.Get("class"); clsAttr != "" && len(rs.byClass) > 0 {
+				var seen map[string]bool
+				firstClass := ""
+				i := 0
+				for i < len(clsAttr) {
+					for i < len(clsAttr) && isSpace(clsAttr[i]) {
+						i++
+					}
+					start := i
+					for i < len(clsAttr) && !isSpace(clsAttr[i]) {
+						i++
+					}
+					if i == start {
+						break
+					}
+					c := clsAttr[start:i]
+					cr := rs.byClass[c]
+					if len(cr) == 0 {
+						continue
+					}
+					if firstClass == "" {
+						firstClass = c
+					} else if firstClass == c {
+						continue
+					} else {
+						if seen == nil {
+							seen = map[string]bool{firstClass: true, c: true}
+						} else if seen[c] {
+							continue
+						} else {
+							seen[c] = true
+						}
+					}
+					cand = append(cand, cr...)
+				}
+			}
+			oldSt := out[n]
+			st := Compute(n, par, cand)
+			out[n] = st
+			if !st.LayoutEqual(oldSt) {
+				layoutChanged = true
+			}
+			next = st
+			nextCanon++
+			curCanon = nextCanon
+			if shareable {
+				share[sk] = shareEntry{st: st, canon: curCanon}
+			}
+		}
+		for _, c := range n.Children {
+			walk(c, next, curCanon)
+		}
+	}
+
+	for _, dn := range nodes {
+		if dn == nil {
+			continue
+		}
+		var par *Style
+		if dn.Parent != nil {
+			par = out[dn.Parent]
+		}
+		if par == nil {
+			par = Initial()
+		}
+		pc, ok := parentCanonMap[par]
+		if !ok {
+			nextCanon++
+			pc = nextCanon
+			parentCanonMap[par] = pc
+		}
+		walk(dn, par, pc)
+	}
+	return layoutChanged
+}
+
 // Apply computes a style for every element in doc using the indexed RuleSet
 // and ancestor-exact style sharing when no positional selectors are active.
 func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {

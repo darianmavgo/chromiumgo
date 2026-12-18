@@ -376,6 +376,21 @@ func (p *Page) RefreshStyles() {
 		p.ruleSet = css.NewRuleSet(rules)
 		p.sheetsDirty = false
 	}
+	// Fast path: incremental subtree style recalc when only a bounded set of nodes
+	// had class/id/style attributes modified and no positional selectors are active.
+	if !p.boxDirty && p.lastBox != nil && p.Styles != nil && p.ruleSet != nil && !p.ruleSet.HasPositional() &&
+		len(p.dirtyStyleNodes) > 0 && len(p.dirtyStyleNodes) <= 64 {
+		dirty := p.dirtyStyleNodes
+		p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
+		p.stylesDirty = false
+		if !p.ruleSet.ApplyDirtyNodes(dirty, p.Styles) {
+			rebindBoxStyles(p.lastBox, p.Styles)
+			return
+		}
+		p.boxDirty = true
+		return
+	}
+	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
 	prevStyles := p.Styles
 	newStyles := p.ruleSet.Apply(p.Doc)
 	p.Styles = newStyles
@@ -636,12 +651,25 @@ func (p *Page) ScrollTo(x, y float64) {
 func (p *Page) Changed() {
 	p.stylesDirty = true
 	p.boxDirty = true
+	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
 }
 
 // StyleChanged marks only styles stale (e.g. class/id/style attribute change);
 // RefreshStyles will skip relayout if only paint-only properties changed.
 func (p *Page) StyleChanged() {
 	p.stylesDirty = true
+	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
+}
+
+// StyleChangedNode marks a single element's subtree for incremental style recalc.
+func (p *Page) StyleChangedNode(n *dom.Node) {
+	p.stylesDirty = true
+	if n == nil || p.boxDirty {
+		return
+	}
+	if len(p.dirtyStyleNodes) <= 64 {
+		p.dirtyStyleNodes = append(p.dirtyStyleNodes, n)
+	}
 }
 
 // ---- __host bridge ----------------------------------------------------------
