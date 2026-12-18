@@ -917,6 +917,20 @@
   html("HTMLFontElement", ["font"]);
   html("HTMLUnknownElement", []);
 
+  define(g, "__controlValue", (id) => {
+    const el = wrappers.get(id);
+    if (!el) return null;
+    const e = extra.get(el);
+    if (e && "value" in e) return String(e.value);
+    return null;
+  });
+  define(g, "__controlChecked", (id) => {
+    const el = wrappers.get(id);
+    if (!el) return null;
+    const e = extra.get(el);
+    if (e && "checked" in e) return !!e.checked;
+    return null;
+  });
   // form controls: value and checked have a "dirty" state separate from the attribute.
   const valueProp = (C, defAttr = "value") => Object.defineProperties(C.prototype, {
     value: { get() { const e = ex(this); return "value" in e ? e.value : (this.getAttribute(defAttr) ?? (this.localName === "textarea" ? this.textContent : "")); },

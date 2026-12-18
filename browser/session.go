@@ -1082,10 +1082,28 @@ func (s *Session) submitNativeForm(t *Tab, form, submitter *dom.Node) {
 		if inType == "submit" || inType == "button" || inType == "reset" || inType == "image" {
 			return
 		}
-		if (inType == "checkbox" || inType == "radio") && !n.HasAttr("checked") {
-			return
+		if inType == "checkbox" || inType == "radio" {
+			checked := n.HasAttr("checked")
+			if t.Page != nil && t.Page.Runtime != nil && t.Page.JSDOM != nil {
+				if v, err := t.Page.Runtime.Call("__controlChecked", t.Page.JSDOM.ID(n)); err == nil {
+					if b, ok := v.(bool); ok {
+						checked = b
+					}
+				}
+			}
+			if !checked {
+				return
+			}
 		}
-		vals.Add(name, n.Get("value"))
+		val := n.Get("value")
+		if t.Page != nil && t.Page.Runtime != nil && t.Page.JSDOM != nil {
+			if v, err := t.Page.Runtime.Call("__controlValue", t.Page.JSDOM.ID(n)); err == nil {
+				if s, ok := v.(string); ok {
+					val = s
+				}
+			}
+		}
+		vals.Add(name, val)
 	})
 	if submitter != nil && !submitter.HasAttr("disabled") {
 		if sname := submitter.Get("name"); sname != "" {
