@@ -166,8 +166,33 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 			cover := b.Style != nil && b.Style.ObjectFit == "cover"
 			p.imageStyled(x0, y0, x0+math.Round(b.ContentW), y0+math.Round(b.ContentH), b.Image, imgRad, cover)
 		}
+	}
+
+	childPainter := p
+	clippedOut := false
+	if b.Style != nil && b.Style.Overflow == "hidden" {
+		if b.W <= 1.5 || b.H <= 1.5 {
+			// 0px/1px sr-only visually-hidden clip boxes hide their interior.
+			clippedOut = true
+		} else {
+			cx0 := int(math.Floor((b.X + b.BorderW[3]) * p.s))
+			cy0 := int(math.Floor((b.Y + b.BorderW[0]) * p.s))
+			cx1 := int(math.Ceil((b.X + b.W - b.BorderW[1]) * p.s))
+			cy1 := int(math.Ceil((b.Y + b.H - b.BorderW[2]) * p.s))
+			clip := image.Rect(cx0, cy0, cx1, cy1).Intersect(p.dst.Bounds())
+			if clip.Empty() {
+				clippedOut = true
+			} else {
+				childPainter.dst = p.dst.SubImage(clip).(*image.NRGBA)
+				childPainter.minY = float64(clip.Min.Y) / p.s
+				childPainter.maxY = float64(clip.Max.Y) / p.s
+			}
+		}
+	}
+
+	if inView && visible && !clippedOut {
 		for _, ln := range b.Lines {
-			if ln.Y+ln.H < p.minY || ln.Y > p.maxY {
+			if ln.Y+ln.H < childPainter.minY || ln.Y > childPainter.maxY {
 				continue
 			}
 			for _, r := range ln.Runs {
@@ -185,30 +210,13 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 							}
 						}
 					}
-					p.imageStyled(math.Floor(r.X), math.Floor(ln.Y), math.Ceil(r.X+r.ImgW), math.Ceil(ln.Y+r.ImgH), r.Img, imgRad, cover)
+					childPainter.imageStyled(math.Floor(r.X), math.Floor(ln.Y), math.Ceil(r.X+r.ImgW), math.Ceil(ln.Y+r.ImgH), r.Img, imgRad, cover)
 					continue
 				}
 				if r.Text != "" {
-					skia.DrawText(p.dst, r.Face.Scaled(p.s), r.Text, r.X*p.s, math.Round(ln.Baseline*p.s), r.Color)
+					skia.DrawText(childPainter.dst, r.Face.Scaled(childPainter.s), r.Text, r.X*childPainter.s, math.Round(ln.Baseline*childPainter.s), r.Color)
 				}
 			}
-		}
-	}
-
-	childPainter := p
-	clippedOut := false
-	if b.Style != nil && b.Style.Overflow == "hidden" && b.W > 0 && b.H > 0 {
-		cx0 := int(math.Floor((b.X + b.BorderW[3]) * p.s))
-		cy0 := int(math.Floor((b.Y + b.BorderW[0]) * p.s))
-		cx1 := int(math.Ceil((b.X + b.W - b.BorderW[1]) * p.s))
-		cy1 := int(math.Ceil((b.Y + b.H - b.BorderW[2]) * p.s))
-		clip := image.Rect(cx0, cy0, cx1, cy1).Intersect(p.dst.Bounds())
-		if clip.Empty() {
-			clippedOut = true
-		} else {
-			childPainter.dst = p.dst.SubImage(clip).(*image.NRGBA)
-			childPainter.minY = float64(clip.Min.Y) / p.s
-			childPainter.maxY = float64(clip.Max.Y) / p.s
 		}
 	}
 
