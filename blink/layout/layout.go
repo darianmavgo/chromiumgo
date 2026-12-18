@@ -417,7 +417,101 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 			shiftBox(b, dx, dy)
 		}
 	}
+	if st.Position != "absolute" && st.Position != "fixed" && st.Transform != "" && st.Transform != "none" {
+		if tdx, tdy := evalTransformTranslate(st.Transform, font, b.W, b.H); tdx != 0 || tdy != 0 {
+			shiftBox(b, tdx, tdy)
+		}
+	}
 	return b
+}
+
+// evalTransformTranslate evaluates CSS transform translate/translateX/translateY/
+// translate3d functions (respecting preceding scale factors, e.g.
+// "scale(.75) translateY(-39px)").
+func evalTransformTranslate(raw string, font, boxW, boxH float64) (dx, dy float64) {
+	sx, sy := 1.0, 1.0
+	s := strings.TrimSpace(raw)
+	for len(s) > 0 {
+		open := strings.IndexByte(s, '(')
+		if open < 0 {
+			break
+		}
+		close := strings.IndexByte(s[open+1:], ')')
+		if close < 0 {
+			break
+		}
+		fn := strings.ToLower(strings.TrimSpace(s[:open]))
+		argStr := strings.TrimSpace(s[open+1 : open+1+close])
+		s = strings.TrimSpace(s[open+1+close+1:])
+		args := strings.Split(argStr, ",")
+		parseArgLen := func(rawArg string, ref float64) (float64, bool) {
+			a := strings.TrimSpace(rawArg)
+			if a == "" {
+				return 0, false
+			}
+			if strings.HasSuffix(a, "%") {
+				if v, err := strconv.ParseFloat(strings.TrimSuffix(a, "%"), 64); err == nil {
+					return ref * v / 100.0, true
+				}
+				return 0, false
+			}
+			if l, ok := css.ParseLength(a); ok {
+				return css.Resolve(l, font, ref)
+			}
+			return 0, false
+		}
+		switch fn {
+		case "scale":
+			if len(args) >= 1 {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(args[0]), 64); err == nil {
+					sx *= v
+					if len(args) >= 2 {
+						if vy, err := strconv.ParseFloat(strings.TrimSpace(args[1]), 64); err == nil {
+							sy *= vy
+						}
+					} else {
+						sy *= v
+					}
+				}
+			}
+		case "scalex":
+			if len(args) >= 1 {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(args[0]), 64); err == nil {
+					sx *= v
+				}
+			}
+		case "scaley":
+			if len(args) >= 1 {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(args[0]), 64); err == nil {
+					sy *= v
+				}
+			}
+		case "translatex":
+			if len(args) >= 1 {
+				if v, ok := parseArgLen(args[0], boxW); ok {
+					dx += sx * v
+				}
+			}
+		case "translatey":
+			if len(args) >= 1 {
+				if v, ok := parseArgLen(args[0], boxH); ok {
+					dy += sy * v
+				}
+			}
+		case "translate", "translate3d":
+			if len(args) >= 1 {
+				if v, ok := parseArgLen(args[0], boxW); ok {
+					dx += sx * v
+				}
+			}
+			if len(args) >= 2 {
+				if v, ok := parseArgLen(args[1], boxH); ok {
+					dy += sy * v
+				}
+			}
+		}
+	}
+	return dx, dy
 }
 
 // sortChildrenPaintOrder orders b.Children in CSS 2.1 Appendix E painting order
@@ -682,6 +776,11 @@ func (e *engine) layoutPositioned(n *dom.Node, cbX, cbY, cbW, cbH float64) *Box 
 	}
 	if dx != 0 || dy != 0 {
 		shiftBox(child, dx, dy)
+	}
+	if st.Transform != "" && st.Transform != "none" {
+		if tdx, tdy := evalTransformTranslate(st.Transform, st.FontSize, child.W, child.H); tdx != 0 || tdy != 0 {
+			shiftBox(child, tdx, tdy)
+		}
 	}
 	return child
 }

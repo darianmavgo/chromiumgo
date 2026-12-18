@@ -178,7 +178,7 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 	case "margin-top", "margin-right", "margin-bottom", "margin-left",
 		"padding-top", "padding-right", "padding-bottom", "padding-left",
 		"width", "height", "min-width", "max-width", "min-height", "max-height",
-		"display", "color", "background-color", "background-image", "opacity", "visibility", "pointer-events",
+		"display", "color", "background-color", "background-image", "opacity", "visibility", "pointer-events", "transform",
 		"box-sizing", "position", "z-index", "top", "right", "bottom", "left",
 		"flex", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow", "flex-basis", "order",
 		"gap", "column-gap", "row-gap",

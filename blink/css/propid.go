@@ -40,6 +40,7 @@ const (
 	propOrder
 	propVisibility
 	propPointerEvents
+	propTransform
 	propGap
 	propRowGap
 	propColumnGap
@@ -78,6 +79,8 @@ const (
 	propCount // must remain <= 64 for uint64 bitmask
 )
 
+var _ [64 - propCount]struct{}
+
 var propByName = map[string]propID{
 	"font-size":             propFontSize,
 	"font-weight":           propFontWeight,
@@ -106,6 +109,7 @@ var propByName = map[string]propID{
 	"order":                 propOrder,
 	"visibility":            propVisibility,
 	"pointer-events":        propPointerEvents,
+	"transform":             propTransform,
 	"gap":                   propGap,
 	"row-gap":               propRowGap,
 	"column-gap":            propColumnGap,
@@ -242,6 +246,8 @@ func preparseDecl(prop, val string) declParsed {
 		case "none", "auto":
 			dp.strVal = p
 		}
+	case propTransform:
+		dp.strVal = strings.TrimSpace(val)
 	case propFlex:
 		if fields := strings.Fields(val); len(fields) > 0 {
 			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {

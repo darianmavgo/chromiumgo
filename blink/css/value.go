@@ -61,6 +61,9 @@ func Resolve(l Length, fontSize, percentBase float64) (float64, bool) {
 	}
 }
 
+// ParseLength parses a CSS length value (px, em, rem, vw, vh, %, 0, auto).
+func ParseLength(s string) (Length, bool) { return parseLen(s) }
+
 func parseLen(s string) (Length, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	switch s {

@@ -60,6 +60,11 @@ struct BrowserWindowView: View {
             omniboxFocused = true
             selectedSuggestion = -1
         }
+        .onChange(of: store.isEditingOmnibox) { _, editing in
+            if !editing && omniboxFocused {
+                omniboxFocused = false
+            }
+        }
         .onChange(of: omniboxFocused) { _, focused in
             store.isEditingOmnibox = focused
             if focused {

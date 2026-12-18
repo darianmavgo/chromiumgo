@@ -66,6 +66,7 @@ type Style struct {
 	Order            int
 	Visibility       string // visible, hidden, collapse
 	PointerEvents    string // auto, none
+	Transform        string // raw transform value (translate/translateX/translateY/scale)
 	Gap              float64
 	RowGap           float64
 	ColGap           float64
@@ -698,6 +699,14 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			case "none", "auto":
 				st.PointerEvents = pe
 			}
+		}
+	}
+	if has(propTransform) {
+		w := wins[propTransform]
+		if !w.parsed.hasVar {
+			st.Transform = w.parsed.strVal
+		} else {
+			st.Transform = strings.TrimSpace(strVal(propTransform))
 		}
 	}
 	if has(propGap) {

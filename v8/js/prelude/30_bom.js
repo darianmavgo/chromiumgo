@@ -600,6 +600,39 @@
     }
     clone() { return new Request(this); }
   }
+  class ReadableStream {
+    constructor(underlyingSource = {}) {
+      this._chunks = [];
+      this._closed = false;
+      this._locked = false;
+      const controller = {
+        enqueue: (chunk) => { this._chunks.push(chunk); },
+        close: () => { this._closed = true; },
+        error: () => { this._closed = true; },
+      };
+      if (underlyingSource && typeof underlyingSource.start === "function") {
+        try { underlyingSource.start(controller); } catch (_) {}
+      }
+    }
+    get locked() { return this._locked; }
+    getReader() {
+      this._locked = true;
+      let idx = 0;
+      const chunks = this._chunks;
+      return {
+        read: () => {
+          if (idx < chunks.length) return Promise.resolve({ value: chunks[idx++], done: false });
+          return Promise.resolve({ value: undefined, done: true });
+        },
+        cancel: () => { idx = chunks.length; return Promise.resolve(); },
+        releaseLock: () => { this._locked = false; },
+        closed: Promise.resolve(),
+      };
+    }
+    cancel() { this._chunks.length = 0; this._closed = true; return Promise.resolve(); }
+  }
+  define(g, "ReadableStream", ReadableStream);
+
   class Response {
     constructor(body = "", init = {}) {
       this.status = init.status != null ? Number(init.status) : 200;
@@ -611,6 +644,19 @@
       this.redirected = !!init.redirected;
       this._body = body == null ? "" : String(body);
       this.bodyUsed = false;
+      this._stream = null;
+    }
+    get body() {
+      if (!this._stream) {
+        const bytes = new TextEncoder().encode(this._body);
+        this._stream = new ReadableStream({
+          start(c) {
+            if (bytes.length > 0) c.enqueue(bytes);
+            c.close();
+          },
+        });
+      }
+      return this._stream;
     }
     text() { this.bodyUsed = true; return Promise.resolve(this._body); }
     json() { return this.text().then((t) => JSON.parse(t)); }
@@ -633,8 +679,8 @@
     try { hdrs = headersJSON ? JSON.parse(headersJSON) : {}; } catch (_) {}
     p.resolve(new Response(bodyOrErr || "", { status: Number(status) || 200, headers: hdrs, url: finalURL || "" }));
   });
-  define(g, "fetch", (input, init = {}) => {
-    const req = input instanceof Request ? input : new Request(input, init);
+  define(g, "fetch", (input, init) => {
+    const req = (input instanceof Request && init === undefined) ? input : new Request(input, init || {});
     return new Promise((resolve, reject) => {
       const id = nextFetch++;
       fetches.set(id, { resolve, reject });
