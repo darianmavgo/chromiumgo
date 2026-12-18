@@ -98,6 +98,7 @@ func New(opt Options) (*Runtime, error) {
 	vm.SetMaxStackSize(8 << 20)
 	r.registerCore()
 	r.initWasmHost()
+	r.initCryptoHost()
 	return r, nil
 }
 

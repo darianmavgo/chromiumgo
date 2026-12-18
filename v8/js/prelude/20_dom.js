@@ -729,8 +729,51 @@
   html("HTMLSourceElement", ["source"], [["src", "url"], ["srcset"], ["type"], ["media"], ["sizes"]]);
   const Iframe = html("HTMLIFrameElement", ["iframe"], [["src", "url"], ["srcdoc"], ["name"], ["allow"], ["width"], ["height"], ["loading"], ["referrerPolicy", "", "referrerpolicy"], ["allowFullscreen", "bool", "allowfullscreen"]]);
   Object.defineProperty(Iframe.prototype, "sandbox", { get() { return new DOMTokenList(this, "sandbox"); } });
-  Object.defineProperty(Iframe.prototype, "contentWindow", { get() { return null; } });
-  Object.defineProperty(Iframe.prototype, "contentDocument", { get() { return null; } });
+  const iframeDocs = new WeakMap();
+  const iframeWins = new WeakMap();
+  function ensureIframeDoc(el) {
+    let d = iframeDocs.get(el);
+    if (!d) {
+      const markup = el.getAttribute("srcdoc") || "<!doctype html><html><head></head><body></body></html>";
+      d = typeof g.DOMParser === "function" ? new g.DOMParser().parseFromString(markup, "text/html") : g.document;
+      if (d && typeof d.open !== "function") {
+        d.open = () => d;
+        d.write = (htmlStr) => { if (d.body) d.body.innerHTML += String(htmlStr); };
+        d.close = () => {};
+      }
+      iframeDocs.set(el, d);
+    }
+    return d;
+  }
+  function ensureIframeWin(el) {
+    let w = iframeWins.get(el);
+    if (!w) {
+      const et = new EventTarget();
+      w = Object.create(et);
+      w.window = w;
+      w.self = w;
+      w.parent = g;
+      w.top = g;
+      w.frameElement = el;
+      Object.defineProperty(w, "document", { get: () => ensureIframeDoc(el), configurable: true });
+      Object.defineProperty(w, "location", { get: () => g.location, configurable: true });
+      Object.defineProperty(w, "navigator", { get: () => g.navigator, configurable: true });
+      Object.defineProperty(w, "crypto", { get: () => g.crypto, configurable: true });
+      Object.defineProperty(w, "performance", { get: () => g.performance, configurable: true });
+      w.eval = (src) => (0, eval)(String(src));
+      w.postMessage = (data, _targetOrigin) => {
+        const ev = new Event("message");
+        ev.data = data;
+        ev.origin = g.location ? g.location.origin : "";
+        ev.source = g;
+        g.queueMicrotask(() => w.dispatchEvent(ev));
+      };
+      iframeWins.set(el, w);
+    }
+    return w;
+  }
+  Object.defineProperty(Iframe.prototype, "contentDocument", { get() { return ensureIframeDoc(this); }, configurable: true });
+  Object.defineProperty(Iframe.prototype, "contentWindow", { get() { return ensureIframeWin(this); }, configurable: true });
   html("HTMLEmbedElement", ["embed"], [["src", "url"], ["type"], ["width"], ["height"]]);
   html("HTMLObjectElement", ["object"], [["data", "url"], ["type"], ["name"], ["width"], ["height"]]);
   html("HTMLMapElement", ["map"], [["name"]]);

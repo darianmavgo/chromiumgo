@@ -236,4 +236,64 @@ func TestSessionGA4PasswordCheckboxTabPasteAndFormSubmit(t *testing.T) {
 	}
 }
 
+func TestSessionGA3AsyncFetchAndLocationNav(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/api/lookup":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"step":"password","next":"/welcome"}`))
+		case "/welcome":
+			_, _ = w.Write([]byte(`<!doctype html><title>Welcome Account</title><body><h1>Signed In</h1></body>`))
+		default:
+			_, _ = w.Write([]byte(`<!doctype html>
+			<body style="margin:0">
+				<button id="next" style="width:120px;height:36px">Next</button>
+				<div id="status">email</div>
+				<script>
+					document.getElementById("next").addEventListener("click", function() {
+						fetch("/api/lookup", { method: "POST", body: "email=a@b.com" })
+							.then(r => r.json())
+							.then(data => {
+								document.getElementById("status").textContent = "step:" + data.step;
+								location.href = data.next;
+							});
+					});
+				</script>
+			</body>`))
+		}
+	}))
+	defer srv.Close()
+
+	s := NewSession(ctx, nil, nil, 800, 600, 1)
+	defer s.Close()
+	tab := s.NewTab(srv.URL, true)
+	settleSession(t, s)
+
+	// Click "Next" -> triggers async fetch POST -> pump Posted() -> DOM updates -> location.href navigates to /welcome!
+	btn := tab.Box.ByID("next")
+	if btn == nil {
+		t.Fatal("missing #next button")
+	}
+	s.Click(btn.X+10, btn.Y+10, 1, false)
+
+	// Wait for the async fetch callback posted by the background goroutine.
+	select {
+	case fn := <-s.ActivePosted():
+		s.RunPosted(fn)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for async fetch completion on ActivePosted")
+	}
+
+	// location.href = "/welcome" should have launched a navigation!
+	settleSession(t, s)
+	if tab.title() != "Welcome Account" {
+		t.Fatalf("expected location.href navigation to Welcome Account, got title=%q url=%q", tab.title(), tab.url())
+	}
+}
+
+
 

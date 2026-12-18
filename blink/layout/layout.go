@@ -56,13 +56,22 @@ type Run struct {
 	Style      *css.Style // computed style for replaced inline runs
 }
 
-// ByID finds a box whose element has id.
+// ByID finds a box whose element has id (including inline elements on lines).
 func (b *Box) ByID(id string) *Box {
 	if b == nil {
 		return nil
 	}
 	if b.Node != nil && b.Node.Get("id") == id {
 		return b
+	}
+	for _, line := range b.Lines {
+		for _, run := range line.Runs {
+			for n := run.Node; n != nil && n != b.Node; n = n.Parent {
+				if n.Type == dom.TypeElement && n.Get("id") == id {
+					return &Box{Node: n, X: run.X, Y: line.Y, W: run.W, H: line.H}
+				}
+			}
+		}
 	}
 	for _, c := range b.Children {
 		if f := c.ByID(id); f != nil {

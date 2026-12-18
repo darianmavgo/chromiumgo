@@ -464,6 +464,8 @@ func (p *Page) hostCall(a []any) (any, error) {
 							}
 						}
 					}
+				case "iframe":
+					p.handleIframeResource(n)
 				}
 			}
 		}
@@ -550,13 +552,107 @@ func (p *Page) hostCall(a []any) (any, error) {
 			})
 		}()
 		return true, nil
+	case "navigate":
+		if len(a) > 1 {
+			if target := strings.TrimSpace(fmt.Sprint(a[1])); target != "" {
+				p.PendingNav = target
+			}
+		}
+		return nil, nil
+	case "reload":
+		p.PendingReload = true
+		return nil, nil
 	case "pushState", "replaceState":
 		if len(a) > 1 {
-			p.URL = fmt.Sprint(a[1])
+			next := strings.TrimSpace(fmt.Sprint(a[1]))
+			if next != "" && next != p.URL {
+				p.URL = next
+				if u, err := url.Parse(next); err == nil {
+					p.Base = u
+				}
+				p.URLDirty = true
+			}
 		}
 		return nil, nil
 	}
 	return nil, nil
+}
+
+// ConsumeDOMChanged reports whether JS mutated the DOM or stylesheets since the
+// last layout, refreshing styles if needed and clearing the dirty flags.
+func (p *Page) ConsumeDOMChanged() bool {
+	if p == nil {
+		return false
+	}
+	changed := p.stylesDirty || p.boxDirty
+	if p.stylesDirty {
+		p.RefreshStyles()
+	}
+	p.boxDirty = false
+	return changed
+}
+
+func (p *Page) handleIframeResource(n *dom.Node) {
+	if p == nil || n == nil || p.Runtime == nil || p.JSDOM == nil {
+		return
+	}
+	id := p.JSDOM.ID(n)
+	fireLoad := func() {
+		_, _ = p.Runtime.VM().Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("load")); })();`, id), 0)
+	}
+	if srcdoc := n.Get("srcdoc"); srcdoc != "" {
+		if subDoc, err := dom.ParseString(srcdoc); err == nil {
+			subDoc.Walk(func(s *dom.Node) {
+				if isExecutableScript(s) && strings.TrimSpace(s.Get("src")) == "" {
+					if body := strings.TrimSpace(s.TextContent()); body != "" {
+						_ = p.Runtime.Eval(body, "iframe-srcdoc")
+					}
+				}
+			})
+		}
+		p.Runtime.Post(fireLoad)
+		return
+	}
+	src := strings.TrimSpace(n.Get("src"))
+	low := strings.ToLower(src)
+	if src == "" || strings.HasPrefix(low, "about:") || strings.HasPrefix(low, "javascript:") || p.fetcher == nil {
+		p.Runtime.Post(fireLoad)
+		return
+	}
+	u, err := url.Parse(src)
+	if err != nil {
+		p.Runtime.Post(fireLoad)
+		return
+	}
+	if p.Base != nil {
+		u = p.Base.ResolveReference(u)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		p.Runtime.Post(fireLoad)
+		return
+	}
+	sameOrigin := p.Base != nil && strings.EqualFold(u.Scheme, p.Base.Scheme) && strings.EqualFold(u.Host, p.Base.Host)
+	targetURL := u.String()
+	ctx := p.ctxOrBG()
+	p.Runtime.Begin()
+	go func() {
+		res, err := p.fetcher.Get(ctx, targetURL)
+		p.Runtime.Post(func() {
+			defer p.Runtime.Done()
+			if err == nil && res != nil && sameOrigin && len(res.Body) > 0 {
+				if subDoc, perr := dom.ParseString(string(res.Body)); perr == nil {
+					subDoc.Walk(func(s *dom.Node) {
+						if isExecutableScript(s) && strings.TrimSpace(s.Get("src")) == "" {
+							if body := strings.TrimSpace(s.TextContent()); body != "" {
+								_ = p.Runtime.Eval(body, "iframe-src")
+							}
+						}
+					})
+				}
+			}
+			fireLoad()
+		})
+	}()
 }
 
 func (p *Page) ctxOrBG() context.Context {

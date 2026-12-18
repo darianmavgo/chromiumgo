@@ -249,10 +249,44 @@
     orientation: { type: "landscape-primary", angle: 0, addEventListener() {}, removeEventListener() {} },
   });
 
-  // ---- crypto -------------------------------------------------------------
+  // ---- crypto (backed by Go crypto/rand + crypto/* via __crypto) ----------
+  const cryptoHost = (...a) => (typeof __crypto === "function" ? __crypto(...a) : null);
+  function bufToBytes(src) {
+    if (src instanceof Uint8Array) return src;
+    if (ArrayBuffer.isView(src)) return new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+    if (src instanceof ArrayBuffer) return new Uint8Array(src);
+    return new Uint8Array(0);
+  }
+  function bytesToB64(src) {
+    const u8 = bufToBytes(src);
+    let bin = "";
+    for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+    return btoa(bin);
+  }
+  function b64ToBytes(b64) {
+    const bin = atob(String(b64 || ""));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function algName(alg) { return typeof alg === "string" ? alg : (alg && alg.name ? String(alg.name) : ""); }
+  function hashName(alg) {
+    if (typeof alg === "string") return alg;
+    if (alg && alg.hash) return algName(alg.hash);
+    return "SHA-256";
+  }
+
   define(g, "crypto", {
     getRandomValues(arr) {
-      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+      if (!arr || !ArrayBuffer.isView(arr)) throw new TypeError("Expected TypedArray");
+      const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+      const b64 = cryptoHost("random", view.length);
+      if (typeof b64 === "string") {
+        const rnd = b64ToBytes(b64);
+        view.set(rnd.subarray(0, view.length));
+      } else {
+        for (let i = 0; i < view.length; i++) view[i] = Math.floor(Math.random() * 256);
+      }
       return arr;
     },
     randomUUID() {
@@ -264,14 +298,73 @@
       return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
     },
     subtle: {
-      digest: () => Promise.resolve(new ArrayBuffer(32)),
-      generateKey: () => Promise.resolve({}),
-      importKey: () => Promise.resolve({}),
-      exportKey: () => Promise.resolve(new ArrayBuffer(0)),
-      encrypt: () => Promise.resolve(new ArrayBuffer(0)),
-      decrypt: () => Promise.resolve(new ArrayBuffer(0)),
-      sign: () => Promise.resolve(new ArrayBuffer(0)),
-      verify: () => Promise.resolve(false),
+      digest(alg, data) {
+        try {
+          const b64 = cryptoHost("digest", algName(alg), bytesToB64(bufToBytes(data)));
+          return Promise.resolve(b64ToBytes(b64).buffer);
+        } catch (e) { return Promise.reject(e); }
+      },
+      generateKey(alg, extractable, usages) {
+        try {
+          const name = algName(alg).toUpperCase();
+          const bits = (alg && alg.length) || (name === "HMAC" ? 256 : 256);
+          const raw = new Uint8Array(Math.max(16, Math.floor(bits / 8)));
+          g.crypto.getRandomValues(raw);
+          return Promise.resolve({ type: "secret", extractable: !!extractable, algorithm: typeof alg === "string" ? { name: alg } : Object.assign({}, alg), usages: Array.from(usages || []), _raw: raw });
+        } catch (e) { return Promise.reject(e); }
+      },
+      importKey(format, keyData, alg, extractable, usages) {
+        try {
+          let raw;
+          if (format === "raw") raw = new Uint8Array(bufToBytes(keyData));
+          else if (format === "jwk" && keyData && keyData.k) {
+            const norm = String(keyData.k).replace(/-/g, "+").replace(/_/g, "/");
+            raw = b64ToBytes(norm + "=".repeat((4 - (norm.length % 4)) % 4));
+          } else raw = new Uint8Array(bufToBytes(keyData));
+          return Promise.resolve({ type: "secret", extractable: !!extractable, algorithm: typeof alg === "string" ? { name: alg } : Object.assign({}, alg), usages: Array.from(usages || []), _raw: raw });
+        } catch (e) { return Promise.reject(e); }
+      },
+      exportKey(format, key) {
+        if (!key || !key._raw) return Promise.resolve(new ArrayBuffer(0));
+        if (format === "raw") return Promise.resolve(key._raw.slice().buffer);
+        if (format === "jwk") {
+          const k = bytesToB64(key._raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+          return Promise.resolve({ kty: "oct", k, ext: !!key.extractable });
+        }
+        return Promise.resolve(key._raw.slice().buffer);
+      },
+      sign(alg, key, data) {
+        try {
+          const h = hashName(alg && alg.hash ? alg : (key && key.algorithm ? key.algorithm : alg));
+          const b64 = cryptoHost("hmac", h, bytesToB64(key._raw || new Uint8Array(0)), bytesToB64(bufToBytes(data)));
+          return Promise.resolve(b64ToBytes(b64).buffer);
+        } catch (e) { return Promise.reject(e); }
+      },
+      verify(alg, key, sig, data) {
+        return this.sign(alg, key, data).then((expected) => {
+          const a = new Uint8Array(expected), b = bufToBytes(sig);
+          if (a.length !== b.length) return false;
+          let diff = 0;
+          for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+          return diff === 0;
+        });
+      },
+      encrypt(alg, key, data) {
+        try {
+          const iv = bufToBytes(alg && alg.iv);
+          const aad = alg && alg.additionalData ? bytesToB64(bufToBytes(alg.additionalData)) : "";
+          const b64 = cryptoHost("aesGcmEncrypt", bytesToB64(key._raw || new Uint8Array(0)), bytesToB64(iv), bytesToB64(bufToBytes(data)), aad);
+          return Promise.resolve(b64ToBytes(b64).buffer);
+        } catch (e) { return Promise.reject(e); }
+      },
+      decrypt(alg, key, data) {
+        try {
+          const iv = bufToBytes(alg && alg.iv);
+          const aad = alg && alg.additionalData ? bytesToB64(bufToBytes(alg.additionalData)) : "";
+          const b64 = cryptoHost("aesGcmDecrypt", bytesToB64(key._raw || new Uint8Array(0)), bytesToB64(iv), bytesToB64(bufToBytes(data)), aad);
+          return Promise.resolve(b64ToBytes(b64).buffer);
+        } catch (e) { return Promise.reject(e); }
+      },
     },
   });
 
@@ -897,12 +990,6 @@
   define(g, "caches", { open: () => Promise.reject(new Error("caches unsupported")), keys: () => Promise.resolve([]) });
 
   // ---- WebAssembly JS API (backed by wazero via __wasm) -------------------
-  const bytesToB64 = (buf) => {
-    const u8 = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-    let bin = "";
-    for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-    return btoa(bin);
-  };
   class WasmModule {
     constructor(bytes) { this._b64 = bytesToB64(bytes); }
   }

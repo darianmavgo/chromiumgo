@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 	"unicode/utf8"
 
 	"github.com/darianmavgo/chromiumgo/browser"
@@ -131,7 +132,31 @@ func (s *Service) do(ctx context.Context, fn func()) error {
 func (s *Service) ownerLoop(ctx context.Context) {
 	// Emit initial state & frame right after startup (queued until UI reads).
 	s.flushNotices()
+	var tickTimer *time.Timer
+	stopTimer := func() {
+		if tickTimer != nil {
+			if !tickTimer.Stop() {
+				select {
+				case <-tickTimer.C:
+				default:
+				}
+			}
+			tickTimer = nil
+		}
+	}
+	defer stopTimer()
+
 	for {
+		var tickCh <-chan time.Time
+		if d, ok := s.session.NextTickDelay(); ok {
+			stopTimer()
+			tickTimer = time.NewTimer(d)
+			tickCh = tickTimer.C
+		} else {
+			stopTimer()
+		}
+		postedCh := s.session.ActivePosted()
+
 		select {
 		case <-ctx.Done():
 			return
@@ -139,15 +164,23 @@ func (s *Service) ownerLoop(ctx context.Context) {
 			fn()
 		case r := <-s.session.Loads():
 			s.session.Finish(r)
+		case jsFn := <-postedCh:
+			s.session.RunPosted(jsFn)
+		case <-tickCh:
+			tickTimer = nil
+			s.session.TickJS()
 		}
-		// Coalesce bursts of queued input or load completions before rendering.
+		// Coalesce bursts of queued input, load completions, or JS tasks before rendering.
 	drain:
-		for {
+		for i := 0; i < 64; i++ {
+			postedCh = s.session.ActivePosted()
 			select {
 			case fn := <-s.ops:
 				fn()
 			case r := <-s.session.Loads():
 				s.session.Finish(r)
+			case jsFn := <-postedCh:
+				s.session.RunPosted(jsFn)
 			default:
 				break drain
 			}

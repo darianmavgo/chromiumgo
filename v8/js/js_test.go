@@ -151,3 +151,63 @@ func TestWebAssemblyJSBridge(t *testing.T) {
 		t.Fatalf("unexpected wasm logs:\n%s", joined)
 	}
 }
+
+func TestGA5WebCryptoAndIframe(t *testing.T) {
+	rt, _, _, logs := newTestRuntime(t, `<!doctype html><html><body></body></html>`)
+	err := rt.Eval(`
+		const enc = new TextEncoder();
+		const dec = new TextDecoder();
+		const rnd = new Uint8Array(16);
+		crypto.getRandomValues(rnd);
+		const nonZero = rnd.some(x => x !== 0);
+		console.log("rnd=" + nonZero);
+
+		// SHA-256("abc") == ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+		crypto.subtle.digest("SHA-256", enc.encode("abc")).then(buf => {
+			const hex = Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
+			console.log("sha256=" + hex);
+		});
+
+		// HMAC-SHA256 sign + verify roundtrip
+		crypto.subtle.importKey("raw", enc.encode("secret-key"), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+			.then(k => crypto.subtle.sign("HMAC", k, enc.encode("payload"))
+				.then(sig => crypto.subtle.verify("HMAC", k, sig, enc.encode("payload"))))
+			.then(ok => console.log("hmac=" + ok));
+
+		// AES-GCM encrypt + decrypt roundtrip
+		const iv = new Uint8Array(12);
+		crypto.getRandomValues(iv);
+		crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])
+			.then(k => crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, enc.encode("hello-google-auth"))
+				.then(ct => crypto.subtle.decrypt({ name: "AES-GCM", iv }, k, ct)))
+			.then(pt => console.log("aes=" + dec.decode(pt)));
+
+		// Iframe contentDocument & contentWindow
+		const f = document.createElement("iframe");
+		f.setAttribute("srcdoc", "<div id='inner'>hi</div>");
+		document.body.appendChild(f);
+		console.log("iframeDoc=" + (f.contentDocument && f.contentDocument.getElementById("inner") ? f.contentDocument.getElementById("inner").textContent : "none"));
+		f.contentWindow.addEventListener("message", e => console.log("iframeMsg=" + e.data));
+		f.contentWindow.postMessage("ping-bg", "*");
+	`, "crypto_iframe.js")
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	if err := rt.Settle(context.Background(), 100*time.Millisecond, time.Second); err != nil {
+		t.Fatalf("Settle: %v", err)
+	}
+	joined := strings.Join(*logs, "\n")
+	for _, want := range []string{
+		"log:rnd=true",
+		"log:sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+		"log:hmac=true",
+		"log:aes=hello-google-auth",
+		"log:iframeDoc=hi",
+		"log:iframeMsg=ping-bg",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in logs:\n%s", want, joined)
+		}
+	}
+}
+

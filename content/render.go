@@ -60,11 +60,14 @@ type Page struct {
 	Replaced   map[*dom.Node]image.Image
 	Title      string
 	Warnings   []string
-	Runtime    *js.Runtime
-	JSDOM      *js.DOM
-	Console    []ConsoleEntry
-	JSErrors   []error
-	ScriptsRun int
+	Runtime       *js.Runtime
+	JSDOM         *js.DOM
+	Console       []ConsoleEntry
+	JSErrors      []error
+	ScriptsRun    int
+	PendingNav    string
+	PendingReload bool
+	URLDirty      bool
 
 	fonts               *skia.Fonts
 	sheets              []string

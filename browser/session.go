@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/darianmavgo/chromiumgo/blink/dom"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
@@ -400,6 +401,7 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 				ViewportHeight: height,
 				Fetcher:        f,
 				Store:          st,
+				WallClock:      true,
 			})
 		} else {
 			r.Page, r.Err = content.LoadWithOptions(ctx, e.URL, content.Options{
@@ -407,6 +409,7 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 				ViewportHeight: height,
 				Fetcher:        f,
 				Store:          st,
+				WallClock:      true,
 			})
 		}
 		if r.Err != nil && ctx.Err() == nil {
@@ -475,6 +478,8 @@ func (s *Session) Finish(r TabLoadResult) {
 	if t == s.ActiveTab() {
 		s.dirtyFrame = true
 	}
+	// Honor any window.location navigation triggered during initial script execution.
+	s.consumePageEffects(t)
 }
 
 func tabHistoryIndex(t *Tab, e Entry) int {
@@ -529,6 +534,96 @@ func (s *Session) refreshTabLayout(t *Tab) {
 	s.clampTabScroll(t)
 	s.dirtyFrame = true
 	s.dirtyState = true
+	s.consumePageEffects(t)
+}
+
+// ActivePosted returns the posted-task channel for the active tab's JS runtime
+// (delivering async fetch/XHR completions to the owner loop), or nil if none.
+func (s *Session) ActivePosted() <-chan func() {
+	t := s.ActiveTab()
+	if t == nil || t.Page == nil || t.Page.Runtime == nil {
+		return nil
+	}
+	return t.Page.Runtime.Posted()
+}
+
+// NextTickDelay returns how long until the active tab's next JS timer or
+// animation frame is due (ok false when idle).
+func (s *Session) NextTickDelay() (time.Duration, bool) {
+	t := s.ActiveTab()
+	if t == nil || t.Page == nil || t.Page.Runtime == nil {
+		return 0, false
+	}
+	rt := t.Page.Runtime
+	delay, ok := rt.NextTimer()
+	if rt.WantsFrame() && (!ok || delay > 16*time.Millisecond) {
+		delay = 16 * time.Millisecond
+		ok = true
+	}
+	if ok && delay < 4*time.Millisecond {
+		delay = 4 * time.Millisecond
+	}
+	return delay, ok
+}
+
+// RunPosted executes one posted JS callback (such as an async fetch/XHR
+// completion) on the active tab, drains microtasks, and repaints if needed.
+func (s *Session) RunPosted(fn func()) {
+	t := s.ActiveTab()
+	if t == nil || t.Page == nil || t.Page.Runtime == nil || fn == nil {
+		return
+	}
+	t.Page.Runtime.RunPosted(fn)
+	s.consumePageEffects(t)
+}
+
+// TickJS fires due JS timers and animation frames on the active tab and
+// repaints if the DOM changed.
+func (s *Session) TickJS() {
+	t := s.ActiveTab()
+	if t == nil || t.Page == nil || t.Page.Runtime == nil {
+		return
+	}
+	rt := t.Page.Runtime
+	rt.Tick(rt.WantsFrame())
+	s.consumePageEffects(t)
+}
+
+func (s *Session) consumePageEffects(t *Tab) {
+	if t == nil || t.Page == nil {
+		return
+	}
+	if t.Page.URLDirty {
+		t.Page.URLDirty = false
+		if t.HPos >= 0 && t.HPos < len(t.History) {
+			t.History[t.HPos].URL = t.Page.URL
+		}
+		s.dirtyState = true
+	}
+	if t.Page.ConsumeDOMChanged() {
+		if t.Page.Doc != nil {
+			if titleNode := t.Page.Doc.First("title"); titleNode != nil {
+				t.Page.Title = strings.Join(strings.Fields(titleNode.TextContent()), " ")
+			}
+		}
+		t.Box = t.Page.LayoutFocused(float64(s.cssW), t.Focused)
+		t.BoxW = float64(s.cssW)
+		_, t.DocH = t.Box.Extent()
+		s.clampTabScroll(t)
+		s.dirtyFrame = true
+		s.dirtyState = true
+	}
+	if t.Page.PendingReload {
+		t.Page.PendingReload = false
+		s.Reload(t.ID)
+		return
+	}
+	if nav := t.Page.PendingNav; nav != "" {
+		t.Page.PendingNav = ""
+		if abs, err := t.Page.Resolve(nav); err == nil {
+			s.startTab(t, Entry{URL: abs}, loadNew)
+		}
+	}
 }
 
 func (s *Session) maxScroll(t *Tab) float64 {
@@ -641,11 +736,11 @@ func (s *Session) setFocus(t *Tab, next *dom.Node) {
 	if t.Page != nil && t.Page.Runtime != nil && t.Page.JSDOM != nil {
 		if prev != nil {
 			pid := t.Page.JSDOM.ID(prev)
-			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("blur", { bubbles: false })); })();`, pid), "blur")
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el && typeof el.blur === "function") el.blur(); })();`, pid), "blur")
 		}
 		if next != nil {
 			fid := t.Page.JSDOM.ID(next)
-			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("focus", { bubbles: false })); })();`, fid), "focus")
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el && typeof el.focus === "function") el.focus(); })();`, fid), "focus")
 		}
 	}
 	s.refreshTabLayout(t)
@@ -716,7 +811,16 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 		}
 		if el != nil && el.Type == dom.TypeElement {
 			id := t.Page.JSDOM.ID(el)
-			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: %g, clientY: %g })); })();`, id, cssX, cssY), "click")
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){
+				const el = __wrap(%d);
+				if (!el) return;
+				const opts = { bubbles: true, cancelable: true, composed: true, clientX: %g, clientY: %g, button: 0, buttons: 1 };
+				el.dispatchEvent(new PointerEvent("pointerdown", opts));
+				el.dispatchEvent(new MouseEvent("mousedown", opts));
+				el.dispatchEvent(new PointerEvent("pointerup", Object.assign({}, opts, { buttons: 0 })));
+				el.dispatchEvent(new MouseEvent("mouseup", Object.assign({}, opts, { buttons: 0 })));
+				el.dispatchEvent(new MouseEvent("click", Object.assign({}, opts, { buttons: 0, detail: 1 })));
+			})();`, id, cssX, cssY), "click")
 			s.refreshTabLayout(t)
 		}
 	}
@@ -844,6 +948,7 @@ func (s *Session) submitNativeForm(t *Tab, form *dom.Node) {
 					ViewportHeight: height,
 					Fetcher:        f,
 					Store:          st,
+					WallClock:      true,
 				})
 			}
 			if r.Err == nil && r.Page != nil {
@@ -903,7 +1008,9 @@ func (s *Session) KeyPress(k Key) {
 				_ = t.Page.Eval(fmt.Sprintf(`(function(){
 					const el = __wrap(%d);
 					if (!el) return;
-					el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+					const ko = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+					el.dispatchEvent(new KeyboardEvent("keydown", ko));
+					el.dispatchEvent(new KeyboardEvent("keypress", ko));
 					el.dispatchEvent(new Event("change", { bubbles: true }));
 					let p = el.parentNode;
 					globalThis.__lastSubmitDefaultPrevented = false;
@@ -916,7 +1023,7 @@ func (s *Session) KeyPress(k Key) {
 						}
 						p = p.parentNode;
 					}
-					el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
+					el.dispatchEvent(new KeyboardEvent("keyup", ko));
 				})();`, id), "enter")
 				if v, err := t.Page.Runtime.VM().Eval(`Boolean(globalThis.__lastSubmitDefaultPrevented)`, 0); err == nil {
 					if prevented, ok := v.(bool); ok && prevented {
