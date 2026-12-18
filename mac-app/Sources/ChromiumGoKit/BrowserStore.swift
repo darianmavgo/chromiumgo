@@ -21,9 +21,20 @@ public final class BrowserStore {
     public var connected: Bool = false
     public var buildCommit: String = ""
 
+    // Developer Mode / DevTools state
+    public var devToolsOpen: Bool = false
+    public var devToolsTab: String = "console" // "console", "network", "elements", "storage"
+    public var focusConsoleSignal: Int = 0
+    public var devToolsState: DevToolsState?
+    public var devToolsDOM: DevToolsDOMResult?
+    public var domSelector: String = ""
+
     private var client: UILinkClient?
     private var lastFrameSeq: UInt64 = 0
     private var suggestTask: Task<Void, Never>?
+    private var devToolsRefreshTask: Task<Void, Never>?
+    private var lastDevToolsTabID: Int = 0
+    private var lastDevToolsRev: UInt64 = 0
 
     private var scrollInFlight: Bool = false
     private var pendingScrollDX: Double = 0
@@ -88,6 +99,7 @@ public final class BrowserStore {
 
     public func shutdown() {
         suggestTask?.cancel()
+        devToolsRefreshTask?.cancel()
         if let link = client {
             client = nil
             link.close()
@@ -123,6 +135,14 @@ public final class BrowserStore {
         }
         if !isEditingOmnibox, let active = state.activeTab {
             omniboxText = active.url
+        }
+        if devToolsOpen, let active = state.activeTab {
+            let rev = active.devToolsRev ?? 0
+            if active.id != lastDevToolsTabID || rev != lastDevToolsRev || devToolsState == nil {
+                lastDevToolsTabID = active.id
+                lastDevToolsRev = rev
+                refreshDevTools()
+            }
         }
     }
 
@@ -346,5 +366,112 @@ public final class BrowserStore {
         Task {
             let _: OKResult? = try? await link.call(method: HostMethod.inputPaste, params: PasteParams(text: text))
         }
+    }
+
+    // MARK: - Developer Mode / DevTools Actions
+
+    public func toggleDevTools(tab: String? = nil) {
+        if let tab {
+            if devToolsOpen && devToolsTab == tab {
+                devToolsOpen = false
+                return
+            }
+            devToolsTab = tab
+            devToolsOpen = true
+        } else {
+            devToolsOpen.toggle()
+        }
+        if devToolsOpen {
+            refreshDevTools()
+            if devToolsTab == "elements" {
+                queryDOM()
+            }
+        }
+    }
+
+    public func openDevTools(tab: String, focusConsole: Bool = false) {
+        devToolsTab = tab
+        devToolsOpen = true
+        if focusConsole {
+            focusConsoleSignal += 1
+        }
+        refreshDevTools()
+        if tab == "elements" {
+            queryDOM()
+        }
+    }
+
+    public func refreshDevTools() {
+        guard let link = client else { return }
+        let tabID = activeTabID
+        devToolsRefreshTask?.cancel()
+        devToolsRefreshTask = Task { [weak self] in
+            if let st: DevToolsState = try? await link.call(method: HostMethod.devToolsGet, params: TabIDParams(tabID: tabID)) {
+                guard !Task.isCancelled, let self else { return }
+                self.devToolsState = st
+                self.lastDevToolsTabID = st.tabID
+                self.lastDevToolsRev = st.rev
+            }
+        }
+    }
+
+    public func evalJS(_ expr: String) {
+        let trimmed = expr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let link = client else { return }
+        let tabID = activeTabID
+        Task { [weak self] in
+            if let res: DevToolsEvalResult = try? await link.call(
+                method: HostMethod.devToolsEval,
+                params: DevToolsEvalParams(tabID: tabID, expr: trimmed)
+            ) {
+                guard let self else { return }
+                if var st = self.devToolsState, st.tabID == res.tabID {
+                    st.console = res.console
+                    st.rev = res.rev
+                    self.devToolsState = st
+                } else {
+                    self.refreshDevTools()
+                }
+                if self.devToolsTab == "elements" {
+                    self.queryDOM()
+                }
+            }
+        }
+    }
+
+    public func queryDOM(_ selector: String? = nil) {
+        let q = (selector ?? domSelector).trimmingCharacters(in: .whitespacesAndNewlines)
+        domSelector = q
+        guard let link = client else { return }
+        let tabID = activeTabID
+        Task { [weak self] in
+            if let res: DevToolsDOMResult = try? await link.call(
+                method: HostMethod.devToolsDOM,
+                params: DevToolsDOMParams(tabID: tabID, selector: q, limit: 80)
+            ) {
+                self?.devToolsDOM = res
+            }
+        }
+    }
+
+    public func clearDevTools(target: String = "console") {
+        guard let link = client else { return }
+        let tabID = activeTabID
+        Task { [weak self] in
+            let _: OKResult? = try? await link.call(
+                method: HostMethod.devToolsClear,
+                params: DevToolsClearParams(tabID: tabID, target: target)
+            )
+            self?.refreshDevTools()
+        }
+    }
+
+    public func fetchDiagnosticsReport() async -> String? {
+        guard let link = client else { return nil }
+        let res: DevToolsReportResult? = try? await link.call(
+            method: HostMethod.devToolsReport,
+            params: TabIDParams(tabID: activeTabID)
+        )
+        return res?.markdown
     }
 }

@@ -35,6 +35,11 @@ const (
 	MethodInputKey       = "input.key"
 	MethodInputPaste     = "input.paste"
 	MethodFrameSnapshot  = "frame.snapshot"
+	MethodDevToolsGet    = "devtools.get"
+	MethodDevToolsEval   = "devtools.eval"
+	MethodDevToolsDOM    = "devtools.dom"
+	MethodDevToolsClear  = "devtools.clear"
+	MethodDevToolsReport = "devtools.report"
 	MethodEngineShutdown = "engine.shutdown"
 )
 
@@ -146,4 +151,25 @@ type FrameNotice struct {
 	Scale  float64 `json:"scale"`
 	Format string  `json:"format"` // "rgba8"
 	Path   string  `json:"path"`
+}
+
+type DevToolsEvalParams struct {
+	TabID int    `json:"tab_id,omitempty"`
+	Expr  string `json:"expr"`
+}
+
+type DevToolsDOMParams struct {
+	TabID    int    `json:"tab_id,omitempty"`
+	Selector string `json:"selector,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+type DevToolsClearParams struct {
+	TabID  int    `json:"tab_id,omitempty"`
+	Target string `json:"target,omitempty"` // "console", "network", "all"
+}
+
+type DevToolsReportResult struct {
+	TabID    int    `json:"tab_id"`
+	Markdown string `json:"markdown"`
 }

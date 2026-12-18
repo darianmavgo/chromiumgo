@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -18,28 +19,31 @@ import (
 
 // Options configures a browser host Service.
 type Options struct {
-	Fetcher    *fetch.Fetcher
-	Store      *store.Store
-	InitialURL string
-	Width      int
-	Height     int
-	Scale      float64
-	FrameDir   string // defaults to private temp dir
+	Fetcher        *fetch.Fetcher
+	Store          *store.Store
+	InitialURL     string
+	Width          int
+	Height         int
+	Scale          float64
+	FrameDir       string // defaults to private temp dir
+	DevToolsSocket string // optional AF_UNIX socket path for live CLI/DevTools attachment
 }
 
 // Service owns a multi-tab browser.Session on a single goroutine and serves it
 // to a native UI process over uilink.
 type Service struct {
-	session    *browser.Session
-	notices    chan uilink.Notice
-	ops        chan func()
-	frameDir   string
-	ownDir     bool
-	frameSeq   uint64
-	frameFiles [2]*os.File
-	frameSizes [2]int
-	framePaths [2]string
-	shutdown   context.CancelFunc
+	session        *browser.Session
+	notices        chan uilink.Notice
+	ops            chan func()
+	frameDir       string
+	ownDir         bool
+	devtoolsSocket string
+	devtoolsLn     net.Listener
+	frameSeq       uint64
+	frameFiles     [2]*os.File
+	frameSizes     [2]int
+	framePaths     [2]string
+	shutdown       context.CancelFunc
 }
 
 // NewService constructs a Service and creates the initial tab.
@@ -60,11 +64,12 @@ func NewService(ctx context.Context, opt Options) (*Service, error) {
 	}
 
 	s := &Service{
-		session:  browser.NewSession(ctx, opt.Fetcher, opt.Store, opt.Width, opt.Height, opt.Scale),
-		notices:  make(chan uilink.Notice, 32),
-		ops:      make(chan func(), 64),
-		frameDir: frameDir,
-		ownDir:   ownDir,
+		session:        browser.NewSession(ctx, opt.Fetcher, opt.Store, opt.Width, opt.Height, opt.Scale),
+		notices:        make(chan uilink.Notice, 32),
+		ops:            make(chan func(), 64),
+		frameDir:       frameDir,
+		ownDir:         ownDir,
+		devtoolsSocket: opt.DevToolsSocket,
 	}
 	s.session.NewTab(opt.InitialURL, true)
 	return s, nil
@@ -84,6 +89,10 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriteCloser) error {
 		s.ownerLoop(ctx)
 	}()
 
+	if s.devtoolsSocket != "" {
+		s.startDevToolsSocket(ctx)
+	}
+
 	srv := &uilink.Server{
 		Name:     "chromiumgo",
 		Version:  EngineVersion,
@@ -96,7 +105,50 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriteCloser) error {
 	return err
 }
 
+func (s *Service) startDevToolsSocket(ctx context.Context) {
+	if err := os.MkdirAll(filepath.Dir(s.devtoolsSocket), 0o700); err != nil {
+		return
+	}
+	_ = os.Remove(s.devtoolsSocket)
+	ln, err := net.Listen("unix", s.devtoolsSocket)
+	if err != nil {
+		return
+	}
+	_ = os.Chmod(s.devtoolsSocket, 0o600)
+	s.devtoolsLn = ln
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				h := s.handlers()
+				delete(h, MethodEngineShutdown) // attached CLI tools inspect/drive without terminating the browser
+				sub := &uilink.Server{
+					Name:     "chromiumgo-devtools",
+					Version:  EngineVersion,
+					Handlers: h,
+				}
+				_ = sub.Serve(ctx, c)
+			}(conn)
+		}
+	}()
+}
+
 func (s *Service) cleanup() {
+	if s.devtoolsLn != nil {
+		_ = s.devtoolsLn.Close()
+		s.devtoolsLn = nil
+	}
+	if s.devtoolsSocket != "" {
+		_ = os.Remove(s.devtoolsSocket)
+	}
 	for i, f := range s.frameFiles {
 		if f != nil {
 			_ = f.Close()
@@ -510,6 +562,68 @@ func (s *Service) handlers() map[string]uilink.Handler {
 				return nil, writeErr
 			}
 			return res, nil
+		},
+		MethodDevToolsGet: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var out browser.DevToolsState
+			if err := s.do(ctx, func() { out = s.session.DevToolsSnapshot(p.TabID) }); err != nil {
+				return nil, err
+			}
+			return out, nil
+		},
+		MethodDevToolsEval: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p DevToolsEvalParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var out browser.DevToolsEvalResult
+			if err := s.do(ctx, func() { out = s.session.DevToolsEval(p.TabID, p.Expr) }); err != nil {
+				return nil, err
+			}
+			return out, nil
+		},
+		MethodDevToolsDOM: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p DevToolsDOMParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var out browser.DevToolsDOMResult
+			if err := s.do(ctx, func() { out = s.session.DevToolsDOM(p.TabID, p.Selector, p.Limit) }); err != nil {
+				return nil, err
+			}
+			return out, nil
+		},
+		MethodDevToolsClear: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p DevToolsClearParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.DevToolsClear(p.TabID, p.Target) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodDevToolsReport: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var md string
+			var tid int
+			if err := s.do(ctx, func() {
+				md = s.session.DevToolsReport(p.TabID)
+				if p.TabID > 0 {
+					tid = p.TabID
+				} else if t := s.session.ActiveTab(); t != nil {
+					tid = t.ID
+				}
+			}); err != nil {
+				return nil, err
+			}
+			return DevToolsReportResult{TabID: tid, Markdown: md}, nil
 		},
 		MethodEngineShutdown: func(context.Context, *uilink.Call) (any, error) {
 			if s.shutdown != nil {

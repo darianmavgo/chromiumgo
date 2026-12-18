@@ -15,6 +15,7 @@ import (
 	"container/heap"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -158,6 +159,95 @@ func (r *Runtime) Eval(src, name string) error {
 	}
 	r.microtasks()
 	return err
+}
+
+// EvalValue runs src in the global scope (like the DevTools JS console) and
+// returns a human-readable string representation of the completion value.
+// Formatting runs inside QuickJS with circular-reference protection so
+// returning window, document, or DOM nodes never triggers a Go conversion error.
+func (r *Runtime) EvalValue(src, name string) (string, error) {
+	trimmed := strings.TrimSpace(src)
+	if trimmed == "" {
+		return "undefined", nil
+	}
+	encodedSrc, err := json.Marshal(trimmed)
+	if err != nil {
+		return "", err
+	}
+	const wrapper = `(function(__code){
+		const __fmt = (v, depth, seen) => {
+			if (v === undefined) return "undefined";
+			if (v === null) return "null";
+			const t = typeof v;
+			if (t === "string") return JSON.stringify(v);
+			if (t === "number" || t === "boolean" || t === "bigint" || t === "symbol") return String(v);
+			if (t === "function") return "[Function" + (v.name ? ": " + v.name : "") + "]";
+			if (v instanceof Error) return (v.stack || (v.name + ": " + v.message));
+			if (v && typeof v === "object" && typeof v.nodeType === "number") {
+				if (v.nodeType === 9) return "#document (" + (v.title || "") + ")";
+				if (v.nodeType === 3) return "#text " + JSON.stringify((v.nodeValue || "").slice(0, 60));
+				if (v.nodeType === 1) {
+					let s = "<" + String(v.tagName || "").toLowerCase();
+					if (v.id) s += "#" + v.id;
+					if (v.className && typeof v.className === "string") {
+						const cls = v.className.trim().split(/\s+/).filter(Boolean);
+						if (cls.length) s += "." + cls.slice(0, 4).join(".");
+					}
+					return s + ">";
+				}
+			}
+			if (seen.has(v)) return "[Circular]";
+			if (depth >= 2) return Array.isArray(v) ? "[Array(" + v.length + ")]" : "[Object]";
+			seen.add(v);
+			try {
+				if (Array.isArray(v)) {
+					const items = [];
+					const lim = Math.min(v.length, 30);
+					for (let i = 0; i < lim; i++) items.push(__fmt(v[i], depth + 1, seen));
+					if (v.length > lim) items.push("... " + (v.length - lim) + " more");
+					return "[" + items.join(", ") + "]";
+				}
+				const keys = Object.keys(v);
+				const lim = Math.min(keys.length, 25);
+				const parts = [];
+				for (let i = 0; i < lim; i++) {
+					let valStr;
+					try { valStr = __fmt(v[keys[i]], depth + 1, seen); } catch (e) { valStr = "[Throws]"; }
+					parts.push(keys[i] + ": " + valStr);
+				}
+				if (keys.length > lim) parts.push("... +" + (keys.length - lim));
+				const tag = v.constructor && v.constructor.name && v.constructor.name !== "Object" ? v.constructor.name + " " : "";
+				return tag + "{" + parts.join(", ") + "}";
+			} finally {
+				seen.delete(v);
+			}
+		};
+		let __res;
+		if (/^\{[\s\S]*\}$/.test(__code)) {
+			try { __res = (0, eval)("(" + __code + ")"); }
+			catch (_) { __res = (0, eval)(__code); }
+		} else {
+			__res = (0, eval)(__code);
+		}
+		return __fmt(__res, 0, new Set());
+	})(`
+	evalCode := wrapper + string(encodedSrc) + ")"
+	if name != "" {
+		evalCode = evalCode + "\n//# sourceURL=" + strings.ReplaceAll(name, "\n", "")
+	}
+	r.vm.SetEvalTimeout(r.TaskTimeout)
+	val, err := r.vm.Eval(evalCode, q.EvalGlobal)
+	r.vm.SetEvalTimeout(0)
+	if err != nil {
+		r.report(err)
+		r.microtasks()
+		return "", err
+	}
+	r.microtasks()
+	if val == nil {
+		return "undefined", nil
+	}
+	return fmt.Sprint(val), nil
 }
 
 // Call calls a global function as one task, then runs microtasks.

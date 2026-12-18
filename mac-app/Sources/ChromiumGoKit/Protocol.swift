@@ -30,6 +30,11 @@ public enum HostMethod {
     public static let inputKey = "input.key"
     public static let inputPaste = "input.paste"
     public static let frameSnapshot = "frame.snapshot"
+    public static let devToolsGet = "devtools.get"
+    public static let devToolsEval = "devtools.eval"
+    public static let devToolsDOM = "devtools.dom"
+    public static let devToolsClear = "devtools.clear"
+    public static let devToolsReport = "devtools.report"
     public static let engineShutdown = "engine.shutdown"
 }
 
@@ -70,6 +75,9 @@ public struct TabInfo: Codable, Sendable, Equatable, Identifiable {
     public var canGoForward: Bool
     public var scrollY: Double
     public var docHeight: Double
+    public var devToolsRev: UInt64?
+    public var consoleErrors: Int?
+    public var networkErrors: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, url, loading
@@ -77,6 +85,9 @@ public struct TabInfo: Codable, Sendable, Equatable, Identifiable {
         case canGoForward = "can_go_forward"
         case scrollY = "scroll_y"
         case docHeight = "doc_height"
+        case devToolsRev = "devtools_rev"
+        case consoleErrors = "console_errors"
+        case networkErrors = "network_errors"
     }
 }
 
@@ -258,4 +269,186 @@ public struct KeyParams: Codable, Sendable {
 public struct PasteParams: Codable, Sendable {
     public var text: String
     public init(text: String) { self.text = text }
+}
+
+// MARK: - Developer Mode / DevTools Models
+
+public struct ConsoleEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int
+    public var timeMS: Int64
+    public var level: String
+    public var text: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case timeMS = "time_ms"
+        case level, text
+    }
+}
+
+public struct NetworkEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int
+    public var timeMS: Int64
+    public var kind: String
+    public var method: String
+    public var url: String
+    public var status: Int
+    public var durationMS: Int64
+    public var bytes: Int
+    public var error: String?
+    public var reqBody: String?
+    public var resBody: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case timeMS = "time_ms"
+        case kind, method, url, status
+        case durationMS = "duration_ms"
+        case bytes, error
+        case reqBody = "req_body"
+        case resBody = "res_body"
+    }
+}
+
+public struct DevToolsState: Codable, Sendable, Equatable {
+    public var tabID: Int
+    public var url: String
+    public var title: String
+    public var origin: String?
+    public var buildCommit: String?
+    public var rev: UInt64
+    public var console: [ConsoleEntry]
+    public var network: [NetworkEntry]
+    public var warnings: [String]?
+    public var cookies: [String: String]
+    public var localStorage: [String: String]
+    public var domNodes: Int
+    public var layoutBoxes: Int
+    public var scriptsRun: Int
+    public var jsErrorCount: Int
+    public var viewportW: Int
+    public var viewportH: Int
+    public var scrollY: Double
+    public var docHeight: Double
+
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case url, title, origin
+        case buildCommit = "build_commit"
+        case rev, console, network, warnings, cookies
+        case localStorage = "local_storage"
+        case domNodes = "dom_nodes"
+        case layoutBoxes = "layout_boxes"
+        case scriptsRun = "scripts_run"
+        case jsErrorCount = "js_error_count"
+        case viewportW = "viewport_w"
+        case viewportH = "viewport_h"
+        case scrollY = "scroll_y"
+        case docHeight = "doc_height"
+    }
+}
+
+public struct DevToolsEvalParams: Codable, Sendable {
+    public var tabID: Int
+    public var expr: String
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case expr
+    }
+    public init(tabID: Int = 0, expr: String) {
+        self.tabID = tabID
+        self.expr = expr
+    }
+}
+
+public struct DevToolsEvalResult: Codable, Sendable, Equatable {
+    public var tabID: Int
+    public var ok: Bool
+    public var value: String?
+    public var error: String?
+    public var rev: UInt64
+    public var console: [ConsoleEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case ok, value, error, rev, console
+    }
+}
+
+public struct DevToolsDOMParams: Codable, Sendable {
+    public var tabID: Int
+    public var selector: String
+    public var limit: Int
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case selector, limit
+    }
+    public init(tabID: Int = 0, selector: String = "", limit: Int = 60) {
+        self.tabID = tabID
+        self.selector = selector
+        self.limit = limit
+    }
+}
+
+public struct DevToolsRect: Codable, Sendable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var w: Double
+    public var h: Double
+}
+
+public struct DevToolsElement: Codable, Sendable, Equatable, Identifiable {
+    public var tag: String
+    public var idAttr: String?
+    public var classes: String?
+    public var text: String?
+    public var attrs: [String: String]?
+    public var rect: DevToolsRect?
+    public var computed: [String: String]?
+
+    public var id: String {
+        "\(tag)#\(idAttr ?? "")|\(classes ?? "")|\(rect?.x ?? -1),\(rect?.y ?? -1)|\(text ?? "")"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tag
+        case idAttr = "id"
+        case classes, text, attrs, rect, computed
+    }
+}
+
+public struct DevToolsDOMResult: Codable, Sendable, Equatable {
+    public var tabID: Int
+    public var selector: String?
+    public var total: Int
+    public var elements: [DevToolsElement]
+    public var tree: String
+    public var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case selector, total, elements, tree, error
+    }
+}
+
+public struct DevToolsClearParams: Codable, Sendable {
+    public var tabID: Int
+    public var target: String
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case target
+    }
+    public init(tabID: Int = 0, target: String = "console") {
+        self.tabID = tabID
+        self.target = target
+    }
+}
+
+public struct DevToolsReportResult: Codable, Sendable, Equatable {
+    public var tabID: Int
+    public var markdown: String
+    enum CodingKeys: String, CodingKey {
+        case tabID = "tab_id"
+        case markdown
+    }
 }

@@ -53,6 +53,26 @@ struct ChromiumGoApp: App {
                         .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
                 }
             }
+            CommandMenu("Developer") {
+                Button("Toggle Developer Tools") { store.toggleDevTools() }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                Button("JavaScript Console") { store.openDevTools(tab: "console", focusConsole: true) }
+                    .keyboardShortcut("j", modifiers: [.command, .option])
+                Button("Inspect Elements") { store.openDevTools(tab: "elements") }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+                Button("Network Inspector") { store.openDevTools(tab: "network") }
+                    .keyboardShortcut("e", modifiers: [.command, .option])
+                Divider()
+                Button("Copy Diagnostics Report") {
+                    Task {
+                        if let md = await store.fetchDiagnosticsReport() {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(md, forType: .string)
+                        }
+                    }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+            }
         }
     }
 }

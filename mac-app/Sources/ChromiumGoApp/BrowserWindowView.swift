@@ -6,6 +6,7 @@ struct BrowserWindowView: View {
     @Bindable var store: BrowserStore
     @FocusState private var omniboxFocused: Bool
     @State private var selectedSuggestion: Int = -1
+    @State private var devToolsHeight: CGFloat = 280
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,6 +61,12 @@ struct BrowserWindowView: View {
                     }
                     .allowsHitTesting(false)
                 }
+            }
+
+            if store.devToolsOpen {
+                devToolsResizeHandle
+                DevToolsView(store: store)
+                    .frame(height: devToolsHeight)
             }
         }
         .onChange(of: store.focusOmniboxSignal) { _, _ in
@@ -264,10 +271,58 @@ struct BrowserWindowView: View {
                     )
                     .help("ChromiumGo build commit")
             }
+
+            let errCount = (store.activeTab?.consoleErrors ?? 0) + (store.activeTab?.networkErrors ?? 0)
+            Button {
+                store.toggleDevTools()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                    if errCount > 0 {
+                        Text("\(errCount)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.red))
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(store.devToolsOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                )
+                .foregroundStyle(store.devToolsOpen ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Developer Tools (⌥⌘I)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private var devToolsResizeHandle: some View {
+        ZStack {
+            Color(nsColor: .separatorColor)
+                .frame(height: 1)
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 36, height: 3)
+        }
+        .frame(height: 7)
+        .frame(maxWidth: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    let next = devToolsHeight - value.translation.height
+                    devToolsHeight = min(max(next, 150), 540)
+                }
+        )
     }
 
     private var omniboxSuggestionsOverlay: some View {

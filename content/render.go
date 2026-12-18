@@ -63,12 +63,17 @@ type Page struct {
 	Runtime       *js.Runtime
 	JSDOM         *js.DOM
 	Console       []ConsoleEntry
+	Network       []NetworkEntry
 	JSErrors      []error
 	ScriptsRun    int
 	PendingNav    string
 	PendingReload bool
 	URLDirty      bool
+	DevToolsRev   uint64
 
+	devtoolsMu          sync.Mutex
+	nextConsoleID       int
+	nextNetworkID       int
 	fonts               *skia.Fonts
 	sheets              []string
 	ruleSet             *css.RuleSet
@@ -135,7 +140,9 @@ func LoadWithOptions(ctx context.Context, raw string, opt Options) (*Page, error
 	if f == nil {
 		f = fetch.New()
 	}
+	start := time.Now()
 	res, err := f.Get(ctx, abs)
+	dur := time.Since(start)
 	var se *fetch.StatusError
 	if err != nil && !(errors.As(err, &se) && res != nil && len(res.Body) > 0) {
 		return nil, err // an HTTP error with a body shows the server's page, like a browser
@@ -144,7 +151,29 @@ func LoadWithOptions(ctx context.Context, raw string, opt Options) (*Page, error
 		abs = res.URL
 	}
 	opt.Fetcher = f
-	return LoadHTMLWithOptions(ctx, abs, string(res.Body), opt)
+	page, loadErr := LoadHTMLWithOptions(ctx, abs, string(res.Body), opt)
+	if page != nil {
+		status := res.StatusCode
+		if status == 0 {
+			status = 200
+		}
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+		}
+		docEntry := NetworkEntry{
+			Kind:       "document",
+			Method:     "GET",
+			URL:        abs,
+			Status:     status,
+			DurationMS: dur.Milliseconds(),
+			Bytes:      len(res.Body),
+			Error:      errMsg,
+			ResBody:    previewText(string(res.Body), 2048),
+		}
+		page.PrependNetwork(docEntry)
+	}
+	return page, loadErr
 }
 
 // LoadHTML builds a Page from markup already in hand, as if it had been

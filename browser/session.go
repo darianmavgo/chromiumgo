@@ -21,14 +21,17 @@ import (
 
 // TabInfo is the JSON-serializable summary of one browser tab sent to native UIs.
 type TabInfo struct {
-	ID           int     `json:"id"`
-	Title        string  `json:"title"`
-	URL          string  `json:"url"`
-	Loading      bool    `json:"loading"`
-	CanGoBack    bool    `json:"can_go_back"`
-	CanGoForward bool    `json:"can_go_forward"`
-	ScrollY      float64 `json:"scroll_y"`
-	DocHeight    float64 `json:"doc_height"`
+	ID            int     `json:"id"`
+	Title         string  `json:"title"`
+	URL           string  `json:"url"`
+	Loading       bool    `json:"loading"`
+	CanGoBack     bool    `json:"can_go_back"`
+	CanGoForward  bool    `json:"can_go_forward"`
+	ScrollY       float64 `json:"scroll_y"`
+	DocHeight     float64 `json:"doc_height"`
+	DevToolsRev   uint64  `json:"devtools_rev,omitempty"`
+	ConsoleErrors int     `json:"console_errors,omitempty"`
+	NetworkErrors int     `json:"network_errors,omitempty"`
 }
 
 // StateSnapshot is the complete browser chrome state pushed to native UIs over IPC.
@@ -100,11 +103,12 @@ type Tab struct {
 	History []Entry
 	HPos    int
 
-	Gen     int
-	Cancel  context.CancelFunc
-	Loading bool
-	Pending Entry
-	PendKnd loadKind
+	Gen             int
+	Cancel          context.CancelFunc
+	Loading         bool
+	Pending         Entry
+	PendKnd         loadKind
+	lastDevToolsRev uint64
 }
 
 func (t *Tab) url() string {
@@ -131,15 +135,24 @@ func (t *Tab) canGoBack() bool    { return t.HPos > 0 }
 func (t *Tab) canGoForward() bool { return t.HPos >= 0 && t.HPos < len(t.History)-1 }
 
 func (t *Tab) info() TabInfo {
+	var rev uint64
+	var cErrs, nErrs int
+	if t.Page != nil {
+		rev, cErrs, nErrs = t.Page.TelemetrySummary()
+		t.lastDevToolsRev = rev
+	}
 	return TabInfo{
-		ID:           t.ID,
-		Title:        t.title(),
-		URL:          t.url(),
-		Loading:      t.Loading,
-		CanGoBack:    t.canGoBack(),
-		CanGoForward: t.canGoForward(),
-		ScrollY:      t.ScrollY,
-		DocHeight:    t.DocH,
+		ID:            t.ID,
+		Title:         t.title(),
+		URL:           t.url(),
+		Loading:       t.Loading,
+		CanGoBack:     t.canGoBack(),
+		CanGoForward:  t.canGoForward(),
+		ScrollY:       t.ScrollY,
+		DocHeight:     t.DocH,
+		DevToolsRev:   rev,
+		ConsoleErrors: cErrs,
+		NetworkErrors: nErrs,
 	}
 }
 
@@ -632,6 +645,10 @@ func (s *Session) consumePageEffects(t *Tab) {
 		if t.HPos >= 0 && t.HPos < len(t.History) {
 			t.History[t.HPos].URL = t.Page.URL
 		}
+		s.dirtyState = true
+	}
+	if rev, _, _ := t.Page.TelemetrySummary(); rev != t.lastDevToolsRev {
+		t.lastDevToolsRev = rev
 		s.dirtyState = true
 	}
 	if t.Page.ConsumeDOMChanged() {

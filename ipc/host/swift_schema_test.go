@@ -24,7 +24,9 @@ func TestSwiftProtocolSchemaParity(t *testing.T) {
 		MethodNavGo, MethodNavBack, MethodNavForward, MethodNavReload, MethodNavStop,
 		MethodOmniboxSuggest, MethodViewportResize,
 		MethodInputClick, MethodInputHover, MethodInputScroll, MethodInputKey, MethodInputPaste,
-		MethodFrameSnapshot, MethodEngineShutdown,
+		MethodFrameSnapshot,
+		MethodDevToolsGet, MethodDevToolsEval, MethodDevToolsDOM, MethodDevToolsClear, MethodDevToolsReport,
+		MethodEngineShutdown,
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, `"`+m+`"`) {
@@ -42,6 +44,9 @@ func TestSwiftProtocolSchemaParity(t *testing.T) {
 		"can_go_back", "can_go_forward", "scroll_y", "doc_height",
 		"active_tab_id", "hover_url", "viewport_w", "viewport_h",
 		"tab_id", "open_in_new_tab", "link_url",
+		"devtools_rev", "console_errors", "network_errors",
+		"time_ms", "duration_ms", "req_body", "res_body",
+		"local_storage", "dom_nodes", "layout_boxes", "scripts_run", "js_error_count",
 	}
 	for _, k := range jsonKeys {
 		if !strings.Contains(src, `"`+k+`"`) {

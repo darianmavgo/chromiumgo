@@ -257,3 +257,24 @@ func (s *Store) StorageClear(ctx context.Context, origin string) error {
 	return err
 }
 
+// StorageList returns all localStorage key-value pairs for origin.
+func (s *Store) StorageList(ctx context.Context, origin string) (map[string]string, error) {
+	out := map[string]string{}
+	if s == nil || origin == "" {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM local_storage WHERE origin = ? ORDER BY key`, origin)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return out, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+

@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/darianmavgo/chromiumgo/ipc/host"
@@ -30,6 +31,7 @@ func main() {
 	width := flag.Int("width", 1200, "initial viewport width in CSS pixels")
 	height := flag.Int("height", 760, "initial viewport height in CSS pixels")
 	scale := flag.Float64("scale", 2.0, "initial backing scale factor (2.0 for Retina)")
+	devtoolsSock := flag.String("devtools-sock", "", "AF_UNIX socket path for live DevTools attachment (default <profile>/devtools.sock, \"none\" to disable)")
 	flag.Parse()
 
 	var rw io.ReadWriteCloser
@@ -49,7 +51,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	prof, err := profiles.Open(ctx, profiles.Dir(*profDir))
+	dir := profiles.Dir(*profDir)
+	prof, err := profiles.Open(ctx, dir)
 	if err != nil {
 		_ = rw.Close()
 		fail(err)
@@ -61,13 +64,21 @@ func main() {
 		prof.Fetcher.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ChromiumGo/0.2"
 	}
 
+	sockPath := *devtoolsSock
+	if sockPath == "" {
+		sockPath = filepath.Join(dir, "devtools.sock")
+	} else if sockPath == "none" {
+		sockPath = ""
+	}
+
 	svc, err := host.NewService(ctx, host.Options{
-		Fetcher:    prof.Fetcher,
-		Store:      prof.Store,
-		InitialURL: *initURL,
-		Width:      *width,
-		Height:     *height,
-		Scale:      *scale,
+		Fetcher:        prof.Fetcher,
+		Store:          prof.Store,
+		InitialURL:     *initURL,
+		Width:          *width,
+		Height:         *height,
+		Scale:          *scale,
+		DevToolsSocket: sockPath,
 	})
 	if err != nil {
 		_ = rw.Close()

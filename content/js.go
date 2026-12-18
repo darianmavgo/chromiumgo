@@ -21,10 +21,210 @@ import (
 	"github.com/darianmavgo/chromiumgo/v8/js"
 )
 
-// ConsoleEntry records one console.* call or uncaught error from page scripts.
+// ConsoleEntry records one console.* call, REPL input/result, or uncaught error.
 type ConsoleEntry struct {
-	Level string
-	Text  string
+	ID    int    `json:"id"`
+	Time  int64  `json:"time_ms"`
+	Level string `json:"level"` // "log", "info", "warn", "error", "debug", "eval", "result"
+	Text  string `json:"text"`
+}
+
+// NetworkEntry records one HTTP/resource/fetch request performed for the page.
+type NetworkEntry struct {
+	ID         int    `json:"id"`
+	Time       int64  `json:"time_ms"`
+	Kind       string `json:"kind"` // "document", "fetch", "script", "stylesheet", "image", "iframe"
+	Method     string `json:"method"`
+	URL        string `json:"url"`
+	Status     int    `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+	Bytes      int    `json:"bytes"`
+	Error      string `json:"error,omitempty"`
+	ReqBody    string `json:"req_body,omitempty"`
+	ResBody    string `json:"res_body,omitempty"`
+}
+
+const (
+	maxConsoleEntries = 500
+	maxNetworkEntries = 300
+)
+
+func previewText(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "…(truncated)"
+}
+
+// AddConsole appends a console entry and bumps DevToolsRev.
+func (p *Page) AddConsole(level, text string) {
+	if p == nil {
+		return
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	p.nextConsoleID++
+	p.Console = append(p.Console, ConsoleEntry{
+		ID:    p.nextConsoleID,
+		Time:  time.Now().UnixMilli(),
+		Level: level,
+		Text:  text,
+	})
+	if len(p.Console) > maxConsoleEntries {
+		p.Console = append([]ConsoleEntry(nil), p.Console[len(p.Console)-maxConsoleEntries:]...)
+	}
+	p.DevToolsRev++
+}
+
+// AddNetwork appends a network request entry and bumps DevToolsRev.
+func (p *Page) AddNetwork(e NetworkEntry) {
+	if p == nil {
+		return
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	p.nextNetworkID++
+	e.ID = p.nextNetworkID
+	if e.Time == 0 {
+		e.Time = time.Now().UnixMilli()
+	}
+	p.Network = append(p.Network, e)
+	if len(p.Network) > maxNetworkEntries {
+		p.Network = append([]NetworkEntry(nil), p.Network[len(p.Network)-maxNetworkEntries:]...)
+	}
+	p.DevToolsRev++
+}
+
+// PrependNetwork inserts a network entry (such as the initial document fetch) at the front.
+func (p *Page) PrependNetwork(e NetworkEntry) {
+	if p == nil {
+		return
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	p.nextNetworkID++
+	e.ID = p.nextNetworkID
+	if e.Time == 0 {
+		e.Time = time.Now().UnixMilli()
+	}
+	p.Network = append([]NetworkEntry{e}, p.Network...)
+	if len(p.Network) > maxNetworkEntries {
+		p.Network = p.Network[:maxNetworkEntries]
+	}
+	p.DevToolsRev++
+}
+
+// ClearConsole removes recorded console entries and bumps DevToolsRev.
+func (p *Page) ClearConsole() {
+	if p == nil {
+		return
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	p.Console = nil
+	p.DevToolsRev++
+}
+
+// ClearNetwork removes recorded network entries and bumps DevToolsRev.
+func (p *Page) ClearNetwork() {
+	if p == nil {
+		return
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	p.Network = nil
+	p.DevToolsRev++
+}
+
+// ConsoleSnapshot returns a copy of all recorded console entries.
+func (p *Page) ConsoleSnapshot() []ConsoleEntry {
+	if p == nil {
+		return nil
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	out := make([]ConsoleEntry, len(p.Console))
+	copy(out, p.Console)
+	return out
+}
+
+// NetworkSnapshot returns a copy of all recorded network entries.
+func (p *Page) NetworkSnapshot() []NetworkEntry {
+	if p == nil {
+		return nil
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	out := make([]NetworkEntry, len(p.Network))
+	copy(out, p.Network)
+	return out
+}
+
+// TelemetrySummary returns the current DevTools revision plus error counts for toolbar badges.
+func (p *Page) TelemetrySummary() (rev uint64, consoleErrs int, netErrs int) {
+	if p == nil {
+		return 0, 0, 0
+	}
+	p.devtoolsMu.Lock()
+	defer p.devtoolsMu.Unlock()
+	for _, c := range p.Console {
+		if c.Level == "error" {
+			consoleErrs++
+		}
+	}
+	for _, n := range p.Network {
+		if n.Error != "" || n.Status >= 400 {
+			netErrs++
+		}
+	}
+	return p.DevToolsRev, consoleErrs, netErrs
+}
+
+// Origin returns the page's scheme://host origin, if any.
+func (p *Page) Origin() string {
+	if p == nil {
+		return ""
+	}
+	return p.origin
+}
+
+// CookiesSnapshot returns visible document cookies as key -> value pairs.
+func (p *Page) CookiesSnapshot() map[string]string {
+	out := map[string]string{}
+	if p == nil {
+		return out
+	}
+	if p.fetcher != nil && p.fetcher.Cookies != nil && p.Base != nil {
+		raw := p.fetcher.Cookies.DocumentCookie(p.Base)
+		for _, part := range strings.Split(raw, ";") {
+			part = strings.TrimSpace(part)
+			if k, v, ok := strings.Cut(part, "="); ok {
+				out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return out
+	}
+	for k, v := range p.cookies {
+		out[k] = v
+	}
+	return out
+}
+
+// LocalStorageSnapshot returns origin-scoped localStorage entries.
+func (p *Page) LocalStorageSnapshot() map[string]string {
+	out := map[string]string{}
+	if p == nil {
+		return out
+	}
+	if p.store != nil && p.origin != "" {
+		if m, err := p.store.StorageList(p.ctxOrBG(), p.origin); err == nil {
+			return m
+		}
+	}
+	for k, v := range p.localStorage {
+		out[k] = v
+	}
+	return out
 }
 
 // isExecutableScript reports whether a <script> element holds JavaScript.
@@ -73,7 +273,7 @@ func (p *Page) EnsureJS() error {
 	rt, err := js.New(js.Options{
 		Virtual: !p.wallClock,
 		Console: func(level, msg string) {
-			p.Console = append(p.Console, ConsoleEntry{Level: level, Text: msg})
+			p.AddConsole(level, msg)
 		},
 	})
 	if err != nil {
@@ -119,6 +319,26 @@ func (p *Page) Eval(src, name string) error {
 		p.RefreshStyles()
 	}
 	return err
+}
+
+// EvalConsole executes a DevTools console expression, logs both the input and
+// formatted output (or error) to the page's console, and refreshes styles if mutated.
+func (p *Page) EvalConsole(expr string) (string, error) {
+	p.AddConsole("eval", expr)
+	if err := p.EnsureJS(); err != nil {
+		p.AddConsole("error", err.Error())
+		return "", err
+	}
+	val, err := p.Runtime.EvalValue(expr, "devtools-console")
+	if err != nil {
+		p.JSErrors = append(p.JSErrors, err)
+		return "", err
+	}
+	p.AddConsole("result", val)
+	if p.stylesDirty {
+		p.RefreshStyles()
+	}
+	return val, nil
 }
 
 // RefreshStyles recomputes CSS styles from current <style> and <link> elements.
@@ -189,12 +409,36 @@ func (p *Page) executeScriptNode(ctx context.Context, s *dom.Node, fallbackName 
 		if p.skipExternalScripts {
 			return
 		}
+		start := time.Now()
 		b, err := readRef(ctx, p.Base, srcAttr, p.fetcher)
+		dur := time.Since(start)
+		resolved := srcAttr
+		if p.Base != nil {
+			if u, perr := url.Parse(srcAttr); perr == nil {
+				resolved = p.Base.ResolveReference(u).String()
+			}
+		}
 		if err != nil {
+			p.AddNetwork(NetworkEntry{
+				Kind:       "script",
+				Method:     "GET",
+				URL:        resolved,
+				Status:     0,
+				DurationMS: dur.Milliseconds(),
+				Error:      err.Error(),
+			})
 			p.Warnings = append(p.Warnings, fmt.Sprintf("script %s: %v", srcAttr, err))
 			_, _ = p.Runtime.Call("__loaded", id, false)
 			return
 		}
+		p.AddNetwork(NetworkEntry{
+			Kind:       "script",
+			Method:     "GET",
+			URL:        resolved,
+			Status:     200,
+			DurationMS: dur.Milliseconds(),
+			Bytes:      len(b),
+		})
 		code = string(b)
 		name = srcAttr
 	} else {
@@ -444,15 +688,39 @@ func (p *Page) hostCall(a []any) (any, error) {
 					base := p.Base
 					fetcher := p.fetcher
 					p.Runtime.Begin()
+					start := time.Now()
 					go func() {
 						b, err := readRef(ctx, base, srcAttr, fetcher)
+						dur := time.Since(start)
+						resolved := srcAttr
+						if base != nil {
+							if u, perr := url.Parse(srcAttr); perr == nil {
+								resolved = base.ResolveReference(u).String()
+							}
+						}
 						p.Runtime.Post(func() {
 							defer p.Runtime.Done()
 							if err != nil {
+								p.AddNetwork(NetworkEntry{
+									Kind:       "script",
+									Method:     "GET",
+									URL:        resolved,
+									Status:     0,
+									DurationMS: dur.Milliseconds(),
+									Error:      err.Error(),
+								})
 								p.Warnings = append(p.Warnings, fmt.Sprintf("script %s: %v", srcAttr, err))
 								_, _ = p.Runtime.Call("__loaded", id, false)
 								return
 							}
+							p.AddNetwork(NetworkEntry{
+								Kind:       "script",
+								Method:     "GET",
+								URL:        resolved,
+								Status:     200,
+								DurationMS: dur.Milliseconds(),
+								Bytes:      len(b),
+							})
 							code := string(b)
 							if strings.TrimSpace(code) != "" {
 								p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
@@ -558,6 +826,8 @@ func (p *Page) hostCall(a []any) (any, error) {
 		}
 		ctx := p.ctxOrBG()
 		resolvedURL := u.String()
+		reqPreview := previewText(string(bodyBytes), 2048)
+		start := time.Now()
 		p.Runtime.Begin()
 		go func() {
 			res, err := p.fetcher.Do(ctx, fetch.Request{
@@ -566,12 +836,45 @@ func (p *Page) hostCall(a []any) (any, error) {
 				Header: reqHeader,
 				Body:   bodyBytes,
 			})
+			dur := time.Since(start)
 			p.Runtime.Post(func() {
 				defer p.Runtime.Done()
 				if err != nil && (res == nil || len(res.Body) == 0) {
+					status := 0
+					if res != nil {
+						status = res.StatusCode
+					}
+					p.AddNetwork(NetworkEntry{
+						Kind:       "fetch",
+						Method:     method,
+						URL:        resolvedURL,
+						Status:     status,
+						DurationMS: dur.Milliseconds(),
+						Error:      err.Error(),
+						ReqBody:    reqPreview,
+					})
 					_, _ = p.Runtime.Call("__fetchDone", id, false, 0, "", "", err.Error())
 					return
 				}
+				errMsg := ""
+				if err != nil {
+					errMsg = err.Error()
+				}
+				finalURL := resolvedURL
+				if res.URL != "" {
+					finalURL = res.URL
+				}
+				p.AddNetwork(NetworkEntry{
+					Kind:       "fetch",
+					Method:     method,
+					URL:        finalURL,
+					Status:     res.StatusCode,
+					DurationMS: dur.Milliseconds(),
+					Bytes:      len(res.Body),
+					Error:      errMsg,
+					ReqBody:    reqPreview,
+					ResBody:    previewText(string(res.Body), 4096),
+				})
 				hdrs := map[string]string{}
 				for k, vs := range res.Header {
 					if len(vs) > 0 {
