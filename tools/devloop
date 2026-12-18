@@ -47,8 +47,24 @@ case "$cmd" in
     ;;
   ship)
     msg="${1:?usage: tools/devloop ship <commit-message>}"
+    # Ensure repo-local author identity is configured so commits never fail or warn.
+    if [[ -z "$(git config user.name || true)" ]]; then
+      git config user.name "Darian Hickman"
+    fi
+    if [[ -z "$(git config user.email || true)" ]]; then
+      git config user.email "55758644+darianmavgo@users.noreply.github.com"
+    fi
+    # Verify Go build + tests pass before committing.
+    CGO_ENABLED=0 go build ./...
+    CGO_ENABLED=0 go test -count=1 ./...
     git add -A
-    git commit -m "$msg"
+    if ! git diff --cached --quiet; then
+      git commit -m "$msg"
+    else
+      echo "devloop ship: working tree clean, nothing new to commit"
+    fi
+    # Sync with origin/main if ahead before pushing, then push.
+    git pull --rebase --autostash origin main
     exec git push origin main
     ;;
   *)
