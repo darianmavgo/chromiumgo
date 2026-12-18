@@ -75,7 +75,7 @@ func parseLen(s string) (Length, bool) {
 	case "0":
 		return Length{Unit: UnitPx}, true
 	}
-	if strings.HasPrefix(s, "clamp(") || strings.HasPrefix(s, "min(") || strings.HasPrefix(s, "max(") {
+	if strings.HasPrefix(s, "calc(") || strings.HasPrefix(s, "clamp(") || strings.HasPrefix(s, "min(") || strings.HasPrefix(s, "max(") {
 		if px, ok := evalMathFunc(s, RootFontSize, DefaultViewportW); ok {
 			return Length{Unit: UnitPx, Value: px}, true
 		}
@@ -130,6 +130,9 @@ func evalMathFunc(s string, fontSize, percentBase float64) (float64, bool) {
 	}
 	fn := strings.TrimSpace(s[:open])
 	body := s[open+1 : len(s)-1]
+	if fn == "calc" {
+		return evalCalcExpr(body, fontSize, percentBase)
+	}
 	args := splitTopCommas(body)
 	vals := make([]float64, 0, len(args))
 	for _, a := range args {
@@ -197,4 +200,151 @@ func splitTopCommas(s string) []string {
 		out = append(out, strings.TrimSpace(s[start:]))
 	}
 	return out
+}
+
+// evalCalcExpr evaluates a CSS calc() expression (+, -, *, /, parentheses, lengths, numbers).
+func evalCalcExpr(expr string, fontSize, percentBase float64) (float64, bool) {
+	p := calcParser{s: expr, fontSize: fontSize, percentBase: percentBase}
+	v, ok := p.parseAddSub()
+	p.skipWS()
+	if !ok || p.i != len(p.s) || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+type calcParser struct {
+	s           string
+	i           int
+	fontSize    float64
+	percentBase float64
+}
+
+func (p *calcParser) skipWS() {
+	for p.i < len(p.s) && (p.s[p.i] == ' ' || p.s[p.i] == '\t' || p.s[p.i] == '\n' || p.s[p.i] == '\r') {
+		p.i++
+	}
+}
+
+func (p *calcParser) parseAddSub() (float64, bool) {
+	left, ok := p.parseMulDiv()
+	if !ok {
+		return 0, false
+	}
+	for {
+		p.skipWS()
+		if p.i >= len(p.s) {
+			break
+		}
+		op := p.s[p.i]
+		if op != '+' && op != '-' {
+			break
+		}
+		p.i++
+		right, ok := p.parseMulDiv()
+		if !ok {
+			return 0, false
+		}
+		if op == '+' {
+			left += right
+		} else {
+			left -= right
+		}
+	}
+	return left, true
+}
+
+func (p *calcParser) parseMulDiv() (float64, bool) {
+	left, ok := p.parseUnary()
+	if !ok {
+		return 0, false
+	}
+	for {
+		p.skipWS()
+		if p.i >= len(p.s) {
+			break
+		}
+		op := p.s[p.i]
+		if op != '*' && op != '/' {
+			break
+		}
+		p.i++
+		right, ok := p.parseUnary()
+		if !ok {
+			return 0, false
+		}
+		if op == '*' {
+			left *= right
+		} else {
+			if right == 0 {
+				return 0, false
+			}
+			left /= right
+		}
+	}
+	return left, true
+}
+
+func (p *calcParser) parseUnary() (float64, bool) {
+	p.skipWS()
+	if p.i < len(p.s) && p.s[p.i] == '+' {
+		p.i++
+		return p.parseUnary()
+	}
+	if p.i < len(p.s) && p.s[p.i] == '-' {
+		p.i++
+		v, ok := p.parseUnary()
+		return -v, ok
+	}
+	return p.parsePrimary()
+}
+
+func (p *calcParser) parsePrimary() (float64, bool) {
+	p.skipWS()
+	if p.i >= len(p.s) {
+		return 0, false
+	}
+	if p.s[p.i] == '(' {
+		p.i++
+		v, ok := p.parseAddSub()
+		p.skipWS()
+		if !ok || p.i >= len(p.s) || p.s[p.i] != ')' {
+			return 0, false
+		}
+		p.i++
+		return v, true
+	}
+	start := p.i
+	for p.i < len(p.s) {
+		c := p.s[p.i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '+' || c == '-' || c == '*' || c == '/' || c == ')' {
+			break
+		}
+		if c == '(' {
+			// Nested math function like calc(...) or min(...)
+			depth := 1
+			p.i++
+			for p.i < len(p.s) && depth > 0 {
+				if p.s[p.i] == '(' {
+					depth++
+				} else if p.s[p.i] == ')' {
+					depth--
+				}
+				p.i++
+			}
+			return evalMathFunc(p.s[start:p.i], p.fontSize, p.percentBase)
+		}
+		p.i++
+	}
+	tok := p.s[start:p.i]
+	if tok == "" {
+		return 0, false
+	}
+	if l, ok := parseLen(tok); ok {
+		return Resolve(l, p.fontSize, p.percentBase)
+	}
+	if f, err := strconv.ParseFloat(tok, 64); err == nil {
+		return f, true
+	}
+	return 0, false
 }

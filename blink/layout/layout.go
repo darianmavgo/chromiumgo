@@ -132,7 +132,7 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 		return nil
 	}
 	st := e.style(n)
-	if st.Display == "none" {
+	if st.Display == "none" || n.HasAttr("hidden") || n.HasAttr("popover") || (n.Tag == "dialog" && !n.HasAttr("open")) {
 		return nil
 	}
 	if n.Tag == "input" && strings.EqualFold(n.Get("type"), "hidden") {
@@ -716,7 +716,7 @@ func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, conte
 
 func (e *engine) layoutPositioned(n *dom.Node, cbX, cbY, cbW, cbH float64) *Box {
 	st := e.style(n)
-	if st.Display == "none" {
+	if st.Display == "none" || n.HasAttr("hidden") || n.HasAttr("popover") || (n.Tag == "dialog" && !n.HasAttr("open")) {
 		return nil
 	}
 	baseX, baseY := cbX, cbY
@@ -2405,7 +2405,7 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 		return
 	}
 	st := e.style(n)
-	if st.Display == "none" {
+	if st.Display == "none" || n.HasAttr("hidden") || n.HasAttr("popover") || (n.Tag == "dialog" && !n.HasAttr("open")) {
 		return
 	}
 	if n.Tag == "br" {
@@ -2444,8 +2444,23 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 		*out = append(*out, atom{kind: atomImage, st: st, img: img, w: w, h: h, node: n})
 		return
 	}
+	padL, _ := css.Resolve(st.Padding[3], st.FontSize, cbW)
+	marL, _ := css.Resolve(st.Margin[3], st.FontSize, cbW)
+	padR, _ := css.Resolve(st.Padding[1], st.FontSize, cbW)
+	marR, _ := css.Resolve(st.Margin[1], st.FontSize, cbW)
+	leadGap := padL + marL
+	trailGap := padR + marR
+	if leadGap > 0 && len(*out) > 0 && (*out)[len(*out)-1].kind != atomSpace {
+		face := e.fonts.Face(st.FontFamily, st.FontSize, st.FontWeight, st.FontStyle == "italic")
+		*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: leadGap, node: n})
+	}
+	before := len(*out)
 	for _, c := range n.Children {
 		e.collectOne(c, cbW, cbH, out)
+	}
+	if trailGap > 0 && len(*out) > before && (*out)[len(*out)-1].kind != atomSpace {
+		face := e.fonts.Face(st.FontFamily, st.FontSize, st.FontWeight, st.FontStyle == "italic")
+		*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: trailGap, node: n})
 	}
 }
 
