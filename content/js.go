@@ -2,7 +2,9 @@ package content
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,7 +18,10 @@ import (
 	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/dom"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
+	"github.com/darianmavgo/chromiumgo/media/capture"
+	"github.com/darianmavgo/chromiumgo/media/webrtc"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
+	"github.com/darianmavgo/chromiumgo/net/ws"
 	"github.com/darianmavgo/chromiumgo/skia"
 	"github.com/darianmavgo/chromiumgo/v8/js"
 )
@@ -254,9 +259,27 @@ func hasExecutableScripts(doc *dom.Node) bool {
 	return found
 }
 
-// Close releases the page's JavaScript runtime if one was started.
+// Close releases the page's JavaScript runtime and any open WebSockets.
 func (p *Page) Close() error {
-	if p != nil && p.Runtime != nil {
+	if p == nil {
+		return nil
+	}
+	p.wsMu.Lock()
+	conns := p.wsConns
+	p.wsConns = nil
+	p.wsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close(1001, "page closed")
+	}
+	if p.media != nil {
+		p.media.Close()
+		p.media = nil
+	}
+	if p.rtc != nil {
+		p.rtc.Close()
+		p.rtc = nil
+	}
+	if p.Runtime != nil {
 		err := p.Runtime.Close()
 		p.Runtime = nil
 		return err
@@ -886,6 +909,264 @@ func (p *Page) hostCall(a []any) (any, error) {
 			})
 		}()
 		return true, nil
+	case "wsOpen":
+		if len(a) >= 3 {
+			id := toIntAny(a[1])
+			rawURL := fmt.Sprint(a[2])
+			var protos []string
+			if len(a) > 3 {
+				_ = json.Unmarshal([]byte(fmt.Sprint(a[3])), &protos)
+			}
+			p.handleWSOpen(id, rawURL, protos)
+		}
+		return nil, nil
+	case "wsSendText":
+		if len(a) >= 3 {
+			id := toIntAny(a[1])
+			msg := fmt.Sprint(a[2])
+			p.wsMu.Lock()
+			c := p.wsConns[id]
+			p.wsMu.Unlock()
+			if c != nil {
+				go func() { _ = c.WriteText(msg) }()
+			}
+		}
+		return nil, nil
+	case "wsSendBin":
+		if len(a) >= 3 {
+			id := toIntAny(a[1])
+			b64 := fmt.Sprint(a[2])
+			p.wsMu.Lock()
+			c := p.wsConns[id]
+			p.wsMu.Unlock()
+			if c != nil {
+				if data, err := base64.StdEncoding.DecodeString(b64); err == nil {
+					go func() { _ = c.WriteBinary(data) }()
+				}
+			}
+		}
+		return nil, nil
+	case "wsClose":
+		if len(a) >= 2 {
+			id := toIntAny(a[1])
+			code := uint16(1000)
+			reason := ""
+			if len(a) > 2 {
+				if c := toIntAny(a[2]); c >= 1000 && c <= 4999 {
+					code = uint16(c)
+				}
+			}
+			if len(a) > 3 {
+				reason = fmt.Sprint(a[3])
+			}
+			p.wsMu.Lock()
+			c := p.wsConns[id]
+			delete(p.wsConns, id)
+			p.wsMu.Unlock()
+			if c != nil {
+				go func() { _ = c.Close(code, reason) }()
+			}
+			if p.Runtime != nil {
+				rt := p.Runtime
+				rt.Post(func() {
+					_, _ = rt.Call("__wsClose", id, int(code), reason, true)
+				})
+			}
+		}
+		return nil, nil
+	case "mediaEnumerate":
+		devs := p.ensureMedia().EnumerateDevices()
+		b, _ := json.Marshal(devs)
+		return string(b), nil
+	case "mediaGetUserMedia":
+		wantVideo := len(a) > 1 && toBoolAny(a[1])
+		wantAudio := len(a) > 2 && toBoolAny(a[2])
+		w, h, fps := 640, 360, 30
+		if len(a) > 3 {
+			w = toIntAny(a[3])
+		}
+		if len(a) > 4 {
+			h = toIntAny(a[4])
+		}
+		if len(a) > 5 {
+			fps = toIntAny(a[5])
+		}
+		tracks, err := p.ensureMedia().GetUserMedia(wantVideo, wantAudio, w, h, fps)
+		if err != nil {
+			return "", nil
+		}
+		type trackDesc struct {
+			ID         string `json:"id"`
+			Kind       string `json:"kind"`
+			Label      string `json:"label"`
+			Width      int    `json:"width,omitempty"`
+			Height     int    `json:"height,omitempty"`
+			FrameRate  int    `json:"frameRate,omitempty"`
+			SampleRate int    `json:"sampleRate,omitempty"`
+		}
+		out := make([]trackDesc, 0, len(tracks))
+		for _, tr := range tracks {
+			out = append(out, trackDesc{
+				ID:         tr.ID,
+				Kind:       tr.Kind,
+				Label:      tr.Label,
+				Width:      tr.Width,
+				Height:     tr.Height,
+				FrameRate:  tr.FrameRate,
+				SampleRate: tr.SampleRate,
+			})
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	case "mediaTrackStop":
+		if len(a) > 1 && p.media != nil {
+			p.media.StopTrack(fmt.Sprint(a[1]))
+		}
+		return nil, nil
+	case "mediaTrackEnabled":
+		if len(a) > 2 && p.media != nil {
+			if tr := p.media.Track(fmt.Sprint(a[1])); tr != nil {
+				tr.SetEnabled(toBoolAny(a[2]))
+			}
+		}
+		return nil, nil
+	case "mediaAttach":
+		if len(a) > 2 && p.JSDOM != nil {
+			n := p.JSDOM.Node(toIntAny(a[1]))
+			trackID := fmt.Sprint(a[2])
+			if n != nil {
+				if trackID == "" {
+					delete(p.Replaced, n)
+					p.boxDirty = true
+				} else if p.media != nil {
+					if tr := p.media.Track(trackID); tr != nil && tr.Kind == "video" {
+						if vf := tr.LatestVideo(); vf != nil && vf.Image != nil {
+							if p.Replaced == nil {
+								p.Replaced = map[*dom.Node]image.Image{}
+							}
+							p.Replaced[n] = vf.Image
+							p.boxDirty = true
+						}
+						rt := p.Runtime
+						tr.SetOnVideo(func(vf *capture.VideoFrame) {
+							if vf == nil || vf.Image == nil || rt == nil {
+								return
+							}
+							img := vf.Image
+							rt.Post(func() {
+								if p.Replaced == nil {
+									p.Replaced = map[*dom.Node]image.Image{}
+								}
+								p.Replaced[n] = img
+								p.boxDirty = true
+							})
+						})
+					}
+				}
+			}
+		}
+		return nil, nil
+	case "rtcNew":
+		cfgJSON := "{}"
+		if len(a) > 1 {
+			cfgJSON = fmt.Sprint(a[1])
+		}
+		id, err := p.ensureRTC().NewPeer(cfgJSON)
+		if err != nil {
+			return 0, nil
+		}
+		return id, nil
+	case "rtcCreateOffer":
+		if len(a) < 2 {
+			return "", nil
+		}
+		typ, sdp, err := p.ensureRTC().CreateOffer(toIntAny(a[1]))
+		if err != nil {
+			b, _ := json.Marshal(map[string]string{"error": err.Error()})
+			return string(b), nil
+		}
+		b, _ := json.Marshal(map[string]string{"type": typ, "sdp": sdp})
+		return string(b), nil
+	case "rtcCreateAnswer":
+		if len(a) < 2 {
+			return "", nil
+		}
+		typ, sdp, err := p.ensureRTC().CreateAnswer(toIntAny(a[1]))
+		if err != nil {
+			b, _ := json.Marshal(map[string]string{"error": err.Error()})
+			return string(b), nil
+		}
+		b, _ := json.Marshal(map[string]string{"type": typ, "sdp": sdp})
+		return string(b), nil
+	case "rtcSetLocal":
+		if len(a) < 4 {
+			return "", nil
+		}
+		if err := p.ensureRTC().SetLocalDescription(toIntAny(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3])); err != nil {
+			return err.Error(), nil
+		}
+		return "", nil
+	case "rtcSetRemote":
+		if len(a) < 4 {
+			return "", nil
+		}
+		if err := p.ensureRTC().SetRemoteDescription(toIntAny(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3])); err != nil {
+			return err.Error(), nil
+		}
+		return "", nil
+	case "rtcAddIce":
+		if len(a) < 3 {
+			return "", nil
+		}
+		if err := p.ensureRTC().AddICECandidate(toIntAny(a[1]), fmt.Sprint(a[2])); err != nil {
+			return err.Error(), nil
+		}
+		return "", nil
+	case "rtcAddTrack":
+		if len(a) >= 5 {
+			_ = p.ensureRTC().AddLocalTrack(toIntAny(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3]), fmt.Sprint(a[4]))
+		}
+		return nil, nil
+	case "rtcCreateDC":
+		if len(a) < 3 {
+			return 0, nil
+		}
+		id, err := p.ensureRTC().CreateDataChannel(toIntAny(a[1]), fmt.Sprint(a[2]))
+		if err != nil {
+			return 0, nil
+		}
+		return id, nil
+	case "rtcDCSendText":
+		if len(a) >= 3 && p.rtc != nil {
+			_ = p.rtc.DataChannelSendText(toIntAny(a[1]), fmt.Sprint(a[2]))
+		}
+		return nil, nil
+	case "rtcDCSendBin":
+		if len(a) >= 3 && p.rtc != nil {
+			if data, err := base64.StdEncoding.DecodeString(fmt.Sprint(a[2])); err == nil {
+				_ = p.rtc.DataChannelSendBinary(toIntAny(a[1]), data)
+			}
+		}
+		return nil, nil
+	case "rtcDCClose":
+		if len(a) >= 2 && p.rtc != nil {
+			_ = p.rtc.DataChannelClose(toIntAny(a[1]))
+		}
+		return nil, nil
+	case "rtcGetStats":
+		if len(a) < 2 || p.rtc == nil {
+			return "{}", nil
+		}
+		raw, err := p.rtc.GetStats(toIntAny(a[1]))
+		if err != nil {
+			return "{}", nil
+		}
+		return raw, nil
+	case "rtcClose":
+		if len(a) >= 2 && p.rtc != nil {
+			p.rtc.ClosePeer(toIntAny(a[1]))
+		}
+		return nil, nil
 	case "navigate":
 		if len(a) > 1 {
 			if target := strings.TrimSpace(fmt.Sprint(a[1])); target != "" {
@@ -1071,7 +1352,11 @@ func toIntAny(v any) int {
 	switch x := v.(type) {
 	case int:
 		return x
+	case int32:
+		return int(x)
 	case int64:
+		return int(x)
+	case uint32:
 		return int(x)
 	case float64:
 		return int(x)
@@ -1082,11 +1367,90 @@ func toIntAny(v any) int {
 	return 0
 }
 
+func (p *Page) ensureMedia() *capture.Registry {
+	if p.media == nil {
+		p.media = capture.NewRegistry()
+	}
+	return p.media
+}
+
+func (p *Page) ensureRTC() *webrtc.Manager {
+	if p.rtc == nil {
+		rt := p.Runtime
+		p.rtc = webrtc.NewManager(webrtc.Callbacks{
+			OnICECandidate: func(pcID int, candJSON string) {
+				if rt != nil {
+					rt.Post(func() { _, _ = rt.Call("__rtcIce", pcID, candJSON) })
+				}
+			},
+			OnStateChange: func(pcID int, connState, iceState, iceGather, sigState string) {
+				if rt != nil {
+					rt.Post(func() { _, _ = rt.Call("__rtcState", pcID, connState, iceState, iceGather, sigState) })
+				}
+			},
+			OnDataChannel: func(pcID, dcID int, label string) {
+				if rt != nil {
+					rt.Post(func() { _, _ = rt.Call("__rtcDC", pcID, dcID, label) })
+				}
+			},
+			OnDataChannelOpen: func(dcID int) {
+				if rt != nil {
+					rt.Post(func() { _, _ = rt.Call("__rtcDCOpen", dcID) })
+				}
+			},
+			OnDataChannelMessage: func(dcID int, isBinary bool, data []byte) {
+				if rt != nil {
+					if isBinary {
+						b64 := base64.StdEncoding.EncodeToString(data)
+						rt.Post(func() { _, _ = rt.Call("__rtcDCMsg", dcID, true, b64) })
+					} else {
+						msg := string(data)
+						rt.Post(func() { _, _ = rt.Call("__rtcDCMsg", dcID, false, msg) })
+					}
+				}
+			},
+			OnDataChannelClose: func(dcID int) {
+				if rt != nil {
+					rt.Post(func() { _, _ = rt.Call("__rtcDCClose", dcID) })
+				}
+			},
+			OnTrack: func(pcID int, trackID, kind, streamID string) {
+				if rt != nil {
+					rt.Post(func() { _, _ = rt.Call("__rtcTrack", pcID, trackID, kind, streamID) })
+				}
+			},
+		})
+	}
+	return p.rtc
+}
+
+func toBoolAny(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case int:
+		return x != 0
+	case int32:
+		return x != 0
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	case string:
+		return x == "true" || x == "1"
+	}
+	return false
+}
+
 func toFloatAny(v any) float64 {
 	switch x := v.(type) {
 	case int:
 		return float64(x)
+	case int32:
+		return float64(x)
 	case int64:
+		return float64(x)
+	case uint32:
 		return float64(x)
 	case float64:
 		return x
@@ -1095,4 +1459,134 @@ func toFloatAny(v any) float64 {
 		return f
 	}
 	return 0
+}
+
+func (p *Page) handleWSOpen(id int, rawURL string, protos []string) {
+	if p == nil || p.Runtime == nil {
+		return
+	}
+	rt := p.Runtime
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		rt.Post(func() {
+			_, _ = rt.Call("__wsError", id)
+			_, _ = rt.Call("__wsClose", id, 1006, err.Error(), false)
+		})
+		return
+	}
+	if p.Base != nil {
+		u = p.Base.ResolveReference(u)
+	}
+	if u.Scheme != "ws" && u.Scheme != "wss" {
+		rt.Post(func() {
+			_, _ = rt.Call("__wsError", id)
+			_, _ = rt.Call("__wsClose", id, 1006, "unsupported scheme", false)
+		})
+		return
+	}
+	hdr := make(http.Header)
+	if p.fetcher != nil && p.fetcher.UserAgent != "" {
+		hdr.Set("User-Agent", p.fetcher.UserAgent)
+	}
+	if p.Base != nil && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
+		hdr.Set("Origin", p.Base.Scheme+"://"+p.Base.Host)
+	}
+	if p.fetcher != nil && p.fetcher.Cookies != nil {
+		httpU := *u
+		if httpU.Scheme == "wss" {
+			httpU.Scheme = "https"
+		} else {
+			httpU.Scheme = "http"
+		}
+		if cookies := p.fetcher.Cookies.Cookies(&httpU); len(cookies) > 0 {
+			parts := make([]string, 0, len(cookies))
+			for _, c := range cookies {
+				parts = append(parts, c.Name+"="+c.Value)
+			}
+			hdr.Set("Cookie", strings.Join(parts, "; "))
+		}
+	}
+
+	target := u.String()
+	ctx := p.ctxOrBG()
+	go func() {
+		start := time.Now()
+		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		conn, derr := ws.Dial(dialCtx, target, ws.DialOptions{
+			Header:    hdr,
+			Protocols: protos,
+		})
+		cancel()
+		dur := time.Since(start)
+		if derr != nil {
+			p.AddNetwork(NetworkEntry{
+				Kind:       "websocket",
+				Method:     "GET",
+				URL:        target,
+				Status:     0,
+				DurationMS: dur.Milliseconds(),
+				Error:      derr.Error(),
+			})
+			rt.Post(func() {
+				_, _ = rt.Call("__wsError", id)
+				_, _ = rt.Call("__wsClose", id, 1006, derr.Error(), false)
+			})
+			return
+		}
+		p.AddNetwork(NetworkEntry{
+			Kind:       "websocket",
+			Method:     "GET",
+			URL:        target,
+			Status:     101,
+			DurationMS: dur.Milliseconds(),
+		})
+		p.wsMu.Lock()
+		if p.wsConns == nil {
+			p.wsConns = make(map[int]*ws.Conn)
+		}
+		p.wsConns[id] = conn
+		p.wsMu.Unlock()
+
+		proto := conn.Protocol()
+		rt.Post(func() {
+			_, _ = rt.Call("__wsOpen", id, proto)
+		})
+
+		for {
+			op, payload, rerr := conn.ReadMessage()
+			if rerr != nil {
+				p.wsMu.Lock()
+				_, stillOpen := p.wsConns[id]
+				delete(p.wsConns, id)
+				p.wsMu.Unlock()
+				if !stillOpen {
+					return
+				}
+				var ce *ws.CloseError
+				if errors.As(rerr, &ce) {
+					code, reason := int(ce.Code), ce.Reason
+					rt.Post(func() {
+						_, _ = rt.Call("__wsClose", id, code, reason, true)
+					})
+				} else {
+					rt.Post(func() {
+						_, _ = rt.Call("__wsClose", id, 1006, "", false)
+					})
+				}
+				return
+			}
+			switch op {
+			case ws.OpText:
+				msg := string(payload)
+				rt.Post(func() {
+					_, _ = rt.Call("__wsMsg", id, false, msg)
+				})
+			case ws.OpBinary:
+				b64 := base64.StdEncoding.EncodeToString(payload)
+				rt.Post(func() {
+					_, _ = rt.Call("__wsMsg", id, true, b64)
+				})
+			}
+		}
+	}()
 }

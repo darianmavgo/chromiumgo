@@ -878,7 +878,18 @@
     paused: { get() { return true; } }, ended: { get() { return false; } }, readyState: { get() { return 0; } }, networkState: { get() { return 0; } },
     currentTime: { get() { return 0; }, set() {} }, duration: { get() { return NaN; } }, volume: { get() { return ex(this).volume ?? 1; }, set(v) { ex(this).volume = v; } },
     playbackRate: { get() { return 1; }, set() {} }, defaultPlaybackRate: { get() { return 1; }, set() {} },
-    srcObject: { get() { return ex(this).srcObject || null; }, set(v) { ex(this).srcObject = v; } },
+    srcObject: {
+      get() { return ex(this).srcObject || null; },
+      set(v) {
+        ex(this).srcObject = v;
+        let vtId = "";
+        if (v && typeof v.getVideoTracks === "function") {
+          const vts = v.getVideoTracks();
+          if (vts && vts.length > 0 && vts[0] && vts[0].id) vtId = String(vts[0].id);
+        }
+        try { if (typeof __host === "function") __host("mediaAttach", idOf(this), vtId); } catch (_) {}
+      },
+    },
     buffered: { get() { return { length: 0, start() { return 0; }, end() { return 0; } }; } },
     seekable: { get() { return { length: 0 }; } }, played: { get() { return { length: 0 }; } },
     textTracks: { get() { return []; } }, audioTracks: { get() { return []; } }, videoTracks: { get() { return []; } },

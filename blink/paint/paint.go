@@ -195,17 +195,36 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 		}
 	}
 
+	childPainter := p
+	clippedOut := false
+	if b.Style != nil && b.Style.Overflow == "hidden" && b.W > 0 && b.H > 0 {
+		cx0 := int(math.Floor((b.X + b.BorderW[3]) * p.s))
+		cy0 := int(math.Floor((b.Y + b.BorderW[0]) * p.s))
+		cx1 := int(math.Ceil((b.X + b.W - b.BorderW[1]) * p.s))
+		cy1 := int(math.Ceil((b.Y + b.H - b.BorderW[2]) * p.s))
+		clip := image.Rect(cx0, cy0, cx1, cy1).Intersect(p.dst.Bounds())
+		if clip.Empty() {
+			clippedOut = true
+		} else {
+			childPainter.dst = p.dst.SubImage(clip).(*image.NRGBA)
+			childPainter.minY = float64(clip.Min.Y) / p.s
+			childPainter.maxY = float64(clip.Max.Y) / p.s
+		}
+	}
+
 	childClip := 0.0
 	if b.Style != nil && b.Style.Overflow == "hidden" && ownRad > 0.5 {
 		childClip = math.Max(0, ownRad-b.BorderW[0])
 	}
-	for _, c := range b.Children {
-		cClip := 0.0
-		// Only propagate parent rounded clip onto non-positioned children filling the container.
-		if childClip > 0 && (c.Style == nil || (c.Style.Position != "absolute" && c.Style.Position != "fixed")) {
-			cClip = childClip
+	if !clippedOut {
+		for _, c := range b.Children {
+			cClip := 0.0
+			// Only propagate parent rounded clip onto non-positioned children filling the container.
+			if childClip > 0 && (c.Style == nil || (c.Style.Position != "absolute" && c.Style.Position != "fixed")) {
+				cClip = childClip
+			}
+			childPainter.box(c, cClip)
 		}
-		p.box(c, cClip)
 	}
 	if deferBorder {
 		p.border(b, ownRad)

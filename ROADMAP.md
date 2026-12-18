@@ -62,9 +62,14 @@ Specific milestones for running a live Google Meet call inside ChromiumGo are tr
 
 - **GM1** (JS runtime + DOM/BOM wired into `content.Page`): **done**
 - **GM2** (Google Meet bootstrap past `Error("Ea")`; 31–43 live scripts executed, 0 JS errors): **done**
-- **GM3** (Modern CSS: `var()`, `flex`, `border-box`, `position`, `opacity`): **done**
-- **GM6 (foundation)** (JS `WebAssembly` bridge via `wazero`): **in progress**
-- **GM4, GM5, GM6 (full), GM7–GM10**: interactive forms/events, cookies/POST/WebSocket, audio Wasm imports/memory, media capture, `pion/webrtc`, `<video>`/`<audio>` playback, and E2E Meet call.
+- **GM3** (Modern CSS: `var()`, `flex`, `border-box`, `position`, `opacity`, `@media`, `flex-shrink`, `overflow: hidden` clipping, `:scope`): **done**
+- **GM4** (Interactive forms, buttons, focus/blur/submit, caret, paste): **done**
+- **GM5** (HTTP POST/headers/Fetch Metadata, SQLite cookies/`localStorage`, live async JS pump, pure-Go RFC 6455 `net/ws` + JS `WebSocket`): **done**
+- **GM6** (Full JS `WebAssembly` bridge via `wazero`: JS `importObject` callbacks, shared `WebAssembly.Memory`, `i32`/`i64`/`f32`/`f64`, `Table`/`Global`): **done**
+- **GM7** (`media/capture` synthetic 30 FPS video & 48 kHz audio wired to `navigator.mediaDevices.getUserMedia` and `<video>.srcObject`): **done**
+- **GM8** (Pure-Go `media/webrtc` via `pion/webrtc/v4` bridged to JS `RTCPeerConnection` & `RTCDataChannel`): **done**
+- **GM9** (`media/playback`: pure-Go VP8 decode, `VideoSink`, `AudioMixer`, `AudioContext`/`AudioBuffer`): **done (core)**
+- **GM10**: End-to-end live Google Meet call verification (next).
 
 ## Benchmarks & Experiments
 

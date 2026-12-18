@@ -396,8 +396,10 @@ func (p *selParser) pseudo() (Pseudo, error) {
 	if p.peek() != '(' {
 		switch ps.Name {
 		case "first-child", "last-child", "only-child", "first-of-type", "last-of-type",
-			"only-of-type", "empty", "root", "link", "any-link", "visited", "hover",
-			"active", "focus", "target", "checked", "disabled", "enabled":
+			"only-of-type", "empty", "root", "scope", "link", "any-link", "visited", "hover",
+			"active", "focus", "focus-visible", "focus-within", "target", "checked",
+			"disabled", "enabled", "placeholder-shown", "required", "optional",
+			"valid", "invalid", "read-only", "read-write", "indeterminate":
 			return ps, nil
 		}
 		return ps, errSel

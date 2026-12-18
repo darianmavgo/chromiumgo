@@ -10,12 +10,12 @@ The north-star goal in `README.md` is **joining a live Google Meet call inside C
 | **GM2** | Google Meet Bootstrap & Closure/Wiz Execution (past `Error("Ea")`) | **DONE** | `go run ./cmd/meetprobe` — 43 scripts run, 0 warnings, 0 JS errors |
 | **GM3** | Modern CSS Layout for Meet UI (`var()`, `flex`, `border-box`, `position`, `opacity`) | **DONE** | `go test ./blink/css/... ./blink/layout/...` + Meet layout 1280×720 px |
 | **GM4** | Interactive Forms, Buttons, Focus & Event Dispatch (Pre-Join Lobby) | **DONE** | Focus/blur/keydown/keyup/input/submit events, password masking, checkboxes, Tab cycling, caret/focus ring, macOS `Cmd+V` paste |
-| **GM5** | Persistent Cookies, CORS, POST/XHR & WebSocket Signaling | **IN PROGRESS (HTTP POST, SQLite Cookies/Storage, Live Async JS Pump Done)** | `Fetcher.Do`, RFC 6265 SQLite `CookieJar`, origin `localStorage`, live `ActivePosted`/timer pump done; needs real WebSocket client |
-| **GM6** | JS-to-Wasm Bridge (`WebAssembly.instantiate` / `instantiateStreaming`) via `wazero` | **IN PROGRESS (Foundation Done)** | `TestWebAssemblyJSBridge` passes (`add(19,23)=42`); needs import objects & shared `WebAssembly.Memory` for Meet audio modules |
-| **GM7** | Media Capture (`navigator.mediaDevices.getUserMedia` + real/virtual audio/video) | Planned | Synthetic test camera/mic stream, then PipeWire/V4L2 |
-| **GM8** | WebRTC Stack (`RTCPeerConnection`, ICE/STUN/TURN, DTLS-SRTP, DataChannel) via `pion/webrtc` | Planned | Pure-Go `pion/webrtc` SDP offer/answer & media tracks |
-| **GM9** | Media Playback (`<video>`, `<audio>`, Opus/VP8/VP9 decode, Web Audio `AudioContext`) | Planned | 30 FPS remote video into replaced `<video>` bitmap + audio out |
-| **GM10** | End-to-End Google Meet Session Verification | Planned | Join real Meet room, two-way A/V, mute/cam/chat, leave cleanly |
+| **GM5** | Persistent Cookies, CORS, POST/XHR & WebSocket Signaling | **DONE** | `Fetcher.Do`, RFC 6265 SQLite `CookieJar`, origin `localStorage`, live `ActivePosted`/timer pump, pure-Go RFC 6455 `net/ws` + JS `WebSocket` (`TestJSWebSocketEndToEnd` passes) |
+| **GM6** | JS-to-Wasm Bridge (`WebAssembly.instantiate`, imports, shared `Memory`, `f32`/`f64`/`i64`, `Table`/`Global`) via `wazero` | **DONE** | `v8/js/wasm.go` + `30_bom.js`; `TestGM6WasmImportsSharedMemoryAndFloatTypes` passes |
+| **GM7** | Media Capture (`media/capture` + `navigator.mediaDevices.getUserMedia` / `enumerateDevices` + `<video>.srcObject`) | **DONE** | Pure-Go synthetic 30 FPS color-bars video & 48 kHz PCM audio tracks wired to `<video>` replaced rendering (`TestGM7GetUserMediaAndVideoSelfViewRender` passes) |
+| **GM8** | WebRTC Stack (`RTCPeerConnection`, ICE/DTLS/SRTP, DataChannel) via `pion/webrtc/v4` | **DONE** | Pure-Go `media/webrtc` (`CGO_ENABLED=0`) bridged to JS `RTCPeerConnection` & `RTCDataChannel`; `TestGM8JSWebRTCPeerConnectionAndDataChannel` passes |
+| **GM9** | Media Playback (`media/playback`: pure-Go VP8 decode, `VideoSink`, 48 kHz `AudioMixer`, Web Audio `AudioContext`/`AudioBuffer`) | **DONE (core)** | `golang.org/x/image/vp8` decode + `<video>` rendering + `AudioMixer` (`TestVP8DecodeVideoSinkAndAudioMixer` passes); OS audio sink & Opus decode follow-up |
+| **GM10** | End-to-End Google Meet Session Verification | Next | Join real Meet room, two-way A/V, mute/cam/chat, leave cleanly |
 
 ---
 

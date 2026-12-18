@@ -192,3 +192,31 @@ func TestGridFlexShrinkAspectRatioAbsoluteAndInput(t *testing.T) {
 	}
 }
 
+func TestFlexShrinkZeroCarouselSlides(t *testing.T) {
+	html := `<!doctype html><html><head><style>
+		* { box-sizing: border-box; margin: 0; padding: 0; }
+		#vp { width: 520px; overflow: hidden; }
+		#track { display: flex; flex-direction: row; width: 520px; }
+		.slide { flex: 0 0 100%; height: 100px; }
+	</style></head><body>
+		<div id="vp"><div id="track"><div id="s1" class="slide">1</div><div id="s2" class="slide">2</div></div></div>
+	</body></html>`
+	doc, err := dom.ParseString(html)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := css.Parse(css.UserAgent, css.OriginUA, &order)
+	rules = append(rules, css.Parse(doc.First("style").TextContent(), css.OriginAuthor, &order)...)
+	styles := css.Apply(doc, rules)
+	root := Layout(doc, styles, nil, skia.NewFonts(), 800)
+	s1, s2 := root.ByID("s1"), root.ByID("s2")
+	if s1 == nil || s2 == nil {
+		t.Fatalf("missing slides")
+	}
+	if s1.W != 520 || s2.W != 520 || s2.X != s1.X+520 {
+		t.Fatalf("flex-shrink:0 slides should keep full 520px width: s1=(%v,%v) s2=(%v,%v)", s1.X, s1.W, s2.X, s2.W)
+	}
+}
+
+

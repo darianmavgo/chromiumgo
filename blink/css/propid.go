@@ -35,8 +35,8 @@ const (
 	propAlignItems
 	propAlignSelf
 	propFlexGrow
+	propFlexShrink
 	propFlexBasis
-	propFlex
 	propOrder
 	propVisibility
 	propPointerEvents
@@ -104,8 +104,8 @@ var propByName = map[string]propID{
 	"align-items":           propAlignItems,
 	"align-self":            propAlignSelf,
 	"flex-grow":             propFlexGrow,
+	"flex-shrink":           propFlexShrink,
 	"flex-basis":            propFlexBasis,
-	"flex":                  propFlex,
 	"order":                 propOrder,
 	"visibility":            propVisibility,
 	"pointer-events":        propPointerEvents,
@@ -223,10 +223,14 @@ func preparseDecl(prop, val string) declParsed {
 		dp.strVal = normalizeJustify(val)
 	case propAlignItems:
 		dp.strVal = normalizeAlign(val)
-	case propFlexGrow:
+	case propFlexGrow, propFlexShrink:
 		low := strings.ToLower(strings.TrimSpace(val))
 		if low == "unset" || low == "initial" {
-			dp.numVal, dp.numOK = 0, true
+			if id == propFlexShrink {
+				dp.numVal, dp.numOK = 1, true
+			} else {
+				dp.numVal, dp.numOK = 0, true
+			}
 		} else if f, err := strconv.ParseFloat(low, 64); err == nil && f >= 0 {
 			dp.numVal, dp.numOK = f, true
 		}
@@ -248,27 +252,15 @@ func preparseDecl(prop, val string) declParsed {
 		}
 	case propTransform:
 		dp.strVal = strings.TrimSpace(val)
-	case propFlex:
-		if fields := strings.Fields(val); len(fields) > 0 {
-			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
-				dp.numVal, dp.numOK = f, true
-			}
-			if len(fields) >= 3 {
-				dp.lenVal, dp.lenOK = parseLen(fields[2])
-			} else if len(fields) == 2 {
-				if l, ok := parseLen(fields[1]); ok && l.Unit != UnitAuto {
-					dp.lenVal, dp.lenOK = l, true
-				}
-			}
-		}
 	case propGridTemplateCols:
 		dp.strVal = strings.TrimSpace(val)
 	case propOverflow:
-		switch strings.ToLower(strings.TrimSpace(val)) {
-		case "hidden", "clip", "scroll", "auto":
-			dp.strVal = "hidden"
-		default:
-			dp.strVal = "visible"
+		dp.strVal = "visible"
+		for _, tok := range strings.Fields(strings.ToLower(val)) {
+			if tok == "hidden" || tok == "clip" || tok == "scroll" || tok == "auto" {
+				dp.strVal = "hidden"
+				break
+			}
 		}
 	case propAspectRatio:
 		dp.numVal, dp.numOK = parseAspectRatio(val)

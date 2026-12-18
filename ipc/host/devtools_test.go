@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,7 +23,13 @@ func TestDevToolsRPCAndAttachSocket(t *testing.T) {
 	}))
 	defer httpSrv.Close()
 
-	sockPath := filepath.Join(t.TempDir(), "devtools.sock")
+	// Use a short /tmp directory so the AF_UNIX path stays under macOS's 104-byte sun_path limit.
+	sockDir, err := os.MkdirTemp("/tmp", "cgo-dt-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "dt.sock")
 	uiEnd, engEnd, err := uilink.Socketpair()
 	if err != nil {
 		t.Fatal(err)

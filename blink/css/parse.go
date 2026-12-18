@@ -1,6 +1,9 @@
 package css
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Origin is a cascade origin. Author beats user-agent at the same importance.
 type Origin int
@@ -91,12 +94,133 @@ func consumeAt(s string, i int, origin Origin, order *int, rules *[]Rule) int {
 	return after
 }
 
+const (
+	defaultMediaWidth  = 1280.0
+	defaultMediaHeight = 800.0
+)
+
 func mediaOK(s string) bool {
-	l := strings.ToLower(s)
-	if strings.Contains(l, "print") && !strings.Contains(l, "screen") && !strings.Contains(l, "all") {
-		return false
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return true
+	}
+	for _, part := range strings.Split(s, ",") {
+		if evalMediaQuery(strings.TrimSpace(part)) {
+			return true
+		}
+	}
+	return false
+}
+
+func evalMediaQuery(q string) bool {
+	l := strings.ToLower(strings.TrimSpace(q))
+	if l == "" {
+		return true
+	}
+	negate := false
+	if strings.HasPrefix(l, "not ") {
+		negate = true
+		l = strings.TrimSpace(l[4:])
+	} else if strings.HasPrefix(l, "only ") {
+		l = strings.TrimSpace(l[5:])
+	}
+	ok := true
+	// Check leading media type (before any '(' or 'and').
+	first := l
+	if idx := strings.IndexAny(first, " \t("); idx >= 0 {
+		first = first[:idx]
+	}
+	switch first {
+	case "", "all", "screen":
+	case "print", "speech", "aural", "braille", "embossed", "handheld", "projection", "tty", "tv":
+		ok = false
+	}
+	// Evaluate every parenthesized media feature expression.
+	for i := 0; ok && i < len(l); i++ {
+		if l[i] != '(' {
+			continue
+		}
+		end := strings.IndexByte(l[i+1:], ')')
+		if end < 0 {
+			break
+		}
+		expr := strings.TrimSpace(l[i+1 : i+1+end])
+		i += 1 + end
+		if !evalMediaFeature(expr) {
+			ok = false
+		}
+	}
+	if negate {
+		return !ok
+	}
+	return ok
+}
+
+func evalMediaFeature(expr string) bool {
+	name, val, hasVal := strings.Cut(expr, ":")
+	name = strings.TrimSpace(name)
+	val = strings.TrimSpace(val)
+	if !hasVal {
+		return true
+	}
+	switch name {
+	case "prefers-color-scheme":
+		return val == "light"
+	case "forced-colors":
+		return val == "none"
+	case "-ms-high-contrast":
+		return val == "none"
+	case "prefers-contrast":
+		return val == "no-preference"
+	case "hover", "any-hover":
+		return val == "hover"
+	case "pointer", "any-pointer":
+		return val == "fine"
+	case "orientation":
+		return val == "landscape"
+	case "max-width", "max-device-width":
+		if px, ok := mediaLengthPx(val); ok {
+			return defaultMediaWidth <= px
+		}
+	case "min-width", "min-device-width":
+		if px, ok := mediaLengthPx(val); ok {
+			return defaultMediaWidth >= px
+		}
+	case "max-height", "max-device-height":
+		if px, ok := mediaLengthPx(val); ok {
+			return defaultMediaHeight <= px
+		}
+	case "min-height", "min-device-height":
+		if px, ok := mediaLengthPx(val); ok {
+			return defaultMediaHeight >= px
+		}
 	}
 	return true
+}
+
+func mediaLengthPx(val string) (float64, bool) {
+	val = strings.TrimSpace(val)
+	var mult float64
+	switch {
+	case strings.HasSuffix(val, "px"):
+		mult = 1
+		val = strings.TrimSuffix(val, "px")
+	case strings.HasSuffix(val, "rem"):
+		mult = 16
+		val = strings.TrimSuffix(val, "rem")
+	case strings.HasSuffix(val, "em"):
+		mult = 16
+		val = strings.TrimSuffix(val, "em")
+	case val == "0":
+		return 0, true
+	default:
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil {
+		return 0, false
+	}
+	return f * mult, true
 }
 
 func readBlock(s string, open int) (string, int) {
@@ -180,13 +304,61 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 		"width", "height", "min-width", "max-width", "min-height", "max-height",
 		"display", "color", "background-color", "background-image", "opacity", "visibility", "pointer-events", "transform",
 		"box-sizing", "position", "z-index", "top", "right", "bottom", "left",
-		"flex", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow", "flex-basis", "order",
+		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow", "flex-shrink", "flex-basis", "order",
 		"gap", "column-gap", "row-gap",
 		"grid-template-columns", "border-radius", "overflow", "aspect-ratio", "object-fit",
 		"font-size", "font-weight", "font-style", "font-family",
 		"text-align", "text-decoration", "line-height", "white-space",
 		"border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color":
 		emit(prop, val, imp, order, out)
+	case "flex":
+		low := strings.ToLower(strings.TrimSpace(val))
+		switch low {
+		case "none":
+			emit("flex-grow", "0", imp, order, out)
+			emit("flex-shrink", "0", imp, order, out)
+			emit("flex-basis", "auto", imp, order, out)
+		case "auto":
+			emit("flex-grow", "1", imp, order, out)
+			emit("flex-shrink", "1", imp, order, out)
+			emit("flex-basis", "auto", imp, order, out)
+		case "initial":
+			emit("flex-grow", "0", imp, order, out)
+			emit("flex-shrink", "1", imp, order, out)
+			emit("flex-basis", "auto", imp, order, out)
+		default:
+			fields := strings.Fields(val)
+			switch len(fields) {
+			case 1:
+				if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
+					emit("flex-grow", fields[0], imp, order, out)
+					emit("flex-shrink", "1", imp, order, out)
+					emit("flex-basis", "0px", imp, order, out)
+				} else {
+					emit("flex-grow", "1", imp, order, out)
+					emit("flex-shrink", "1", imp, order, out)
+					emit("flex-basis", fields[0], imp, order, out)
+				}
+			case 2:
+				emit("flex-grow", fields[0], imp, order, out)
+				if f, err := strconv.ParseFloat(fields[1], 64); err == nil && f >= 0 {
+					emit("flex-shrink", fields[1], imp, order, out)
+					emit("flex-basis", "0px", imp, order, out)
+				} else {
+					emit("flex-shrink", "1", imp, order, out)
+					emit("flex-basis", fields[1], imp, order, out)
+				}
+			case 3:
+				emit("flex-grow", fields[0], imp, order, out)
+				emit("flex-shrink", fields[1], imp, order, out)
+				emit("flex-basis", fields[2], imp, order, out)
+			}
+		}
+	case "overflow-x", "overflow-y":
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "hidden", "clip", "scroll", "auto":
+			emit("overflow", "hidden", imp, order, out)
+		}
 	case "flex-flow":
 		for _, tok := range strings.Fields(strings.ToLower(val)) {
 			switch tok {

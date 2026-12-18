@@ -377,12 +377,16 @@ func (d *DOM) call(a []any) (res any, err error) {
 				d.selCache[selStr] = sels
 			}
 		}
+		var scope *dom.Node
+		if n != nil && n.Type == dom.TypeElement {
+			scope = n
+		}
 		switch op {
 		case "matches":
-			return n.Type == dom.TypeElement && css.MatchAny(sels, n), nil
+			return n.Type == dom.TypeElement && css.MatchAnyScope(sels, n, scope), nil
 		case "closest":
 			for p := n; p != nil; p = p.Parent {
-				if p.Type == dom.TypeElement && css.MatchAny(sels, p) {
+				if p.Type == dom.TypeElement && css.MatchAnyScope(sels, p, scope) {
 					return d.ID(p), nil
 				}
 			}
@@ -393,7 +397,7 @@ func (d *DOM) call(a []any) (res any, err error) {
 				if cand, ok := d.selectorCandidates(sels[0]); ok {
 					isRootDoc := n == d.doc
 					for _, e := range cand {
-						if (isRootDoc || isDescendant(e, n)) && css.Match(sels[0], e) {
+						if (isRootDoc || isDescendant(e, n)) && css.MatchScope(sels[0], e, scope) {
 							return d.ID(e), nil
 						}
 					}
@@ -402,7 +406,7 @@ func (d *DOM) call(a []any) (res any, err error) {
 			}
 			var hit *dom.Node
 			walkElements(n, func(e *dom.Node) bool {
-				if css.MatchAny(sels, e) {
+				if css.MatchAnyScope(sels, e, scope) {
 					hit = e
 					return false
 				}
@@ -416,7 +420,7 @@ func (d *DOM) call(a []any) (res any, err error) {
 					isRootDoc := n == d.doc
 					out := make([]*dom.Node, 0, len(cand))
 					for _, e := range cand {
-						if (isRootDoc || isDescendant(e, n)) && css.Match(sels[0], e) {
+						if (isRootDoc || isDescendant(e, n)) && css.MatchScope(sels[0], e, scope) {
 							out = append(out, e)
 						}
 					}
@@ -425,7 +429,7 @@ func (d *DOM) call(a []any) (res any, err error) {
 			}
 			var out []*dom.Node
 			walkElements(n, func(e *dom.Node) bool {
-				if css.MatchAny(sels, e) {
+				if css.MatchAnyScope(sels, e, scope) {
 					out = append(out, e)
 				}
 				return true

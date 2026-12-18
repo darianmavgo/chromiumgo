@@ -1309,10 +1309,15 @@ func (e *engine) layoutFlex(b *Box, n *dom.Node, st *css.Style, contentX, conten
 	hypoW := make([]float64, len(items))
 	hasSpecBase := make([]bool, len(items))
 	grows := make([]float64, len(items))
+	shrinks := make([]float64, len(items))
+	for i := range shrinks {
+		shrinks[i] = 1
+	}
 	for i, it := range items {
 		if it.Type == dom.TypeElement {
 			cst := e.style(it)
 			grows[i] = cst.FlexGrow
+			shrinks[i] = cst.FlexShrink
 			pad := resolveSides(cst.Padding, cst.FontSize, contentW)
 			bw := cst.BorderWidth
 			ml, _ := marginUsed(cst.Margin[3], cst.FontSize, contentW)
@@ -1414,11 +1419,29 @@ func (e *engine) layoutFlex(b *Box, n *dom.Node, st *css.Style, contentX, conten
 			totalGrow += grows[gi]
 		}
 		if totalFixed > availW && totalFixed > 0 {
-			scale := availW / totalFixed
-			for i := range baseW {
-				baseW[i] *= scale
+			overflow := totalFixed - availW
+			totalScaledShrink := 0.0
+			for i := 0; i < nItems; i++ {
+				gi := fl.start + i
+				if shrinks[gi] > 0 && baseW[i] > 0 {
+					totalScaledShrink += shrinks[gi] * baseW[i]
+				}
 			}
-			totalFixed = availW
+			if totalScaledShrink > 0 {
+				newTotal := 0.0
+				for i := 0; i < nItems; i++ {
+					gi := fl.start + i
+					if shrinks[gi] > 0 && baseW[i] > 0 {
+						delta := overflow * (shrinks[gi] * baseW[i] / totalScaledShrink)
+						baseW[i] -= delta
+						if baseW[i] < 0 {
+							baseW[i] = 0
+						}
+					}
+					newTotal += baseW[i]
+				}
+				totalFixed = newTotal
+			}
 		}
 		remaining := availW - totalFixed
 		if remaining < 0 {
@@ -1579,7 +1602,7 @@ func shiftBox(b *Box, dx, dy float64) {
 }
 
 func (e *engine) replacedElem(n *dom.Node) (image.Image, bool) {
-	if n.Tag != "img" && n.Tag != "canvas" {
+	if n.Tag != "img" && n.Tag != "canvas" && n.Tag != "video" {
 		return nil, false
 	}
 	return e.replaced[n], true
@@ -1617,7 +1640,7 @@ func intrinsic(n *dom.Node, img image.Image) (float64, float64) {
 		b := img.Bounds()
 		iw, ih = float64(b.Dx()), float64(b.Dy())
 	}
-	if n.Tag == "canvas" {
+	if n.Tag == "canvas" || (n.Tag == "video" && img == nil) {
 		if !aok {
 			aw, aok = 300, true
 		}
@@ -1634,7 +1657,7 @@ func intrinsic(n *dom.Node, img image.Image) (float64, float64) {
 		return iw * ah / ih, ah
 	case img != nil && (iw > 0 || ih > 0):
 		return iw, ih
-	case n.Tag == "canvas":
+	case n.Tag == "canvas" || n.Tag == "video":
 		return 300, 150
 	case aok:
 		return aw, aw
@@ -1954,7 +1977,7 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 		*out = append(*out, atom{kind: atomBreak, st: st})
 		return
 	}
-	if n.Tag == "img" || n.Tag == "canvas" {
+	if n.Tag == "img" || n.Tag == "canvas" || n.Tag == "video" {
 		if st.Display == "block" {
 			return
 		}

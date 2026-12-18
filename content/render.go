@@ -21,7 +21,10 @@ import (
 	"github.com/darianmavgo/chromiumgo/blink/dom"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
 	"github.com/darianmavgo/chromiumgo/blink/paint"
+	"github.com/darianmavgo/chromiumgo/media/capture"
+	"github.com/darianmavgo/chromiumgo/media/webrtc"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
+	"github.com/darianmavgo/chromiumgo/net/ws"
 	"github.com/darianmavgo/chromiumgo/skia"
 	"github.com/darianmavgo/chromiumgo/store"
 	"github.com/darianmavgo/chromiumgo/v8/js"
@@ -72,6 +75,10 @@ type Page struct {
 	DevToolsRev   uint64
 
 	devtoolsMu          sync.Mutex
+	wsMu                sync.Mutex
+	wsConns             map[int]*ws.Conn
+	media               *capture.Registry
+	rtc                 *webrtc.Manager
 	nextConsoleID       int
 	nextNetworkID       int
 	fonts               *skia.Fonts

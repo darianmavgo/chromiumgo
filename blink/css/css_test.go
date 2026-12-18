@@ -240,4 +240,56 @@ func TestStyleSharingAndPositionalSafety(t *testing.T) {
 	}
 }
 
+func TestScopeSelectorAndMediaFiltering(t *testing.T) {
+	doc, err := dom.ParseString(`
+		<style>
+			body { background-color: #ffffff; color: #111111; }
+			@media (prefers-color-scheme: dark) { body { background-color: #0e0e0e; color: #e3e3e3; } }
+			@media (max-width: 600px) { #card { width: 100%; } }
+			@media (min-width: 960px) { #card { width: 520px; } }
+			#slide { flex: 0 0 100%; overflow-x: hidden; }
+		</style>
+		<body>
+			<div id="card">
+				<div id="host"><div class="list"><span class="item" id="hit">ok</span></div></div>
+				<div class="list"><span class="item" id="miss">no</span></div>
+				<div id="slide"></div>
+			</div>
+		</body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := Parse(UserAgent, OriginUA, &order)
+	rules = append(rules, Parse(doc.First("style").TextContent(), OriginAuthor, &order)...)
+	styles := Apply(doc, rules)
+
+	body := styles[doc.First("body")]
+	if body.Background.R != 255 || body.Color.R != 0x11 {
+		t.Fatalf("dark mode media query should not apply in default light mode: bg=%+v col=%+v", body.Background, body.Color)
+	}
+	card := styles[doc.ByID("card")]
+	if card.Width.Unit != UnitPx || card.Width.Value != 520 {
+		t.Fatalf("desktop min-width:960px should win over max-width:600px: width=%+v", card.Width)
+	}
+	slide := styles[doc.ByID("slide")]
+	if slide.FlexGrow != 0 || slide.FlexShrink != 0 || slide.FlexBasis.Unit != UnitPercent || slide.FlexBasis.Value != 100 || slide.Overflow != "hidden" {
+		t.Fatalf("flex: 0 0 100%% + overflow-x: hidden mismatch: grow=%v shrink=%v basis=%+v ov=%q",
+			slide.FlexGrow, slide.FlexShrink, slide.FlexBasis, slide.Overflow)
+	}
+
+	sels, err := ParseSelectors(":scope .list .item")
+	if err != nil {
+		t.Fatalf("ParseSelectors(:scope) failed: %v", err)
+	}
+	host := doc.ByID("host")
+	if !MatchAnyScope(sels, doc.ByID("hit"), host) {
+		t.Fatalf("expected :scope .list .item to match #hit under #host")
+	}
+	if MatchAnyScope(sels, doc.ByID("miss"), host) {
+		t.Fatalf("expected :scope .list .item NOT to match #miss outside #host")
+	}
+}
+
+
 

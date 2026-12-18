@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+build_tools() {
+  CGO_ENABLED=0 go build -o bin/chromiumgo-engine ./cmd/chromiumgo-engine
+  CGO_ENABLED=0 go build -o bin/chromiumgo-uictl ./cmd/chromiumgo-uictl
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  attach)
+    if [[ ! -x bin/chromiumgo-uictl ]]; then
+      CGO_ENABLED=0 go build -o bin/chromiumgo-uictl ./cmd/chromiumgo-uictl
+    fi
+    exec ./bin/chromiumgo-uictl --attach "$@"
+    ;;
+  probe)
+    url="${1:?usage: tools/devloop probe <url> [uictl flags...]}"
+    shift
+    build_tools
+    exec ./bin/chromiumgo-uictl --engine ./bin/chromiumgo-engine --url "$url" "$@"
+    ;;
+  test)
+    CGO_ENABLED=0 go build ./...
+    if [[ $# -eq 0 ]]; then
+      exec env CGO_ENABLED=0 go test -count=1 ./...
+    else
+      exec env CGO_ENABLED=0 go test -count=1 "$@"
+    fi
+    ;;
+  build)
+    exec ./mac-app/bin/build "$@"
+    ;;
+  run)
+    exec ./mac-app/bin/run "$@"
+    ;;
+  go)
+    exec env CGO_ENABLED=0 go "$@"
+    ;;
+  git)
+    exec git "$@"
+    ;;
+  ship)
+    msg="${1:?usage: tools/devloop ship <commit-message>}"
+    git add -A
+    git commit -m "$msg"
+    exec git push origin main
+    ;;
+  *)
+    cat <<'EOF'
+usage: ./tools/devloop <command> [args...]
+  attach [uictl flags...]      Attach to running ChromiumGo.app (~/.chromiumgo/devtools.sock)
+  probe <url> [uictl flags...] Build engine + uictl and probe a URL headlessly
+  test [packages...]           Run CGO_ENABLED=0 go build ./... and go test -count=1
+  build                        Build mac-app/build/ChromiumGo.app
+  run                          Build and launch ChromiumGo.app
+EOF
+    exit 2
+    ;;
+esac

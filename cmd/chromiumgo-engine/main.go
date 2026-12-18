@@ -59,9 +59,9 @@ func main() {
 	}
 	defer prof.Close()
 
-	// Use Chrome-compatible UA so modern apps (like Google Meet) serve full bundles.
+	// Use a standard Mozilla/5.0 User-Agent that honestly identifies ChromiumGo.
 	if prof.Fetcher.UserAgent == "" || prof.Fetcher.UserAgent == "chromiumgo/0.1 (pure Go)" {
-		prof.Fetcher.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ChromiumGo/0.2"
+		prof.Fetcher.UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ChromiumGo/0.1"
 	}
 
 	sockPath := *devtoolsSock

@@ -62,6 +62,7 @@ type Style struct {
 	JustifyContent   string // flex-start, center, flex-end, space-between, space-around
 	AlignItems       string // stretch, flex-start, center, flex-end
 	FlexGrow         float64
+	FlexShrink       float64
 	FlexBasis        Length
 	Order            int
 	Visibility       string // visible, hidden, collapse
@@ -97,6 +98,7 @@ func Initial() *Style {
 		BorderColors:   [4]color.NRGBA{black, black, black, black},
 		FlexDirection:  "row",
 		FlexWrap:       "nowrap",
+		FlexShrink:     1,
 		FlexBasis:      Length{Unit: UnitAuto},
 		Visibility:     "visible",
 		PointerEvents:  "auto",
@@ -356,6 +358,7 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		MaxHeight:      Length{Unit: UnitAuto},
 		FlexDirection:  "row",
 		FlexWrap:       "nowrap",
+		FlexShrink:     1,
 		FlexBasis:      Length{Unit: UnitAuto},
 		Visibility:     parent.Visibility,
 		PointerEvents:  parent.PointerEvents,
@@ -638,33 +641,22 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			}
 		}
 	}
+	if has(propFlexShrink) {
+		w := wins[propFlexShrink]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.FlexShrink = w.parsed.numVal
+		} else {
+			low := strings.ToLower(strings.TrimSpace(strVal(propFlexShrink)))
+			if low == "unset" || low == "initial" {
+				st.FlexShrink = 1
+			} else if f, err := strconv.ParseFloat(low, 64); err == nil && f >= 0 {
+				st.FlexShrink = f
+			}
+		}
+	}
 	if has(propFlexBasis) {
 		if l, ok := lenVal(propFlexBasis); ok {
 			st.FlexBasis = l
-		}
-	}
-	if has(propFlex) {
-		w := wins[propFlex]
-		if !w.parsed.hasVar {
-			if w.parsed.numOK {
-				st.FlexGrow = w.parsed.numVal
-			}
-			if w.parsed.lenOK {
-				st.FlexBasis = w.parsed.lenVal
-			}
-		} else if fields := strings.Fields(strVal(propFlex)); len(fields) > 0 {
-			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
-				st.FlexGrow = f
-			}
-			if len(fields) >= 3 {
-				if l, ok := parseLen(fields[2]); ok {
-					st.FlexBasis = l
-				}
-			} else if len(fields) == 2 {
-				if l, ok := parseLen(fields[1]); ok && l.Unit != UnitAuto {
-					st.FlexBasis = l
-				}
-			}
 		}
 	}
 	if has(propOrder) {

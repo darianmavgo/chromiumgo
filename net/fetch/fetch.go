@@ -175,6 +175,7 @@ func (f *Fetcher) Do(ctx context.Context, r Request) (*Response, error) {
 	if req.Header.Get("Accept-Language") == "" {
 		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	}
+	applyFetchMetadata(req, false)
 
 	resp, err := f.client().Do(req)
 	if err != nil {
@@ -203,6 +204,64 @@ func (f *Fetcher) Do(ctx context.Context, r Request) (*Response, error) {
 		return res, &StatusError{URL: finalURL, Status: resp.StatusCode}
 	}
 	return res, nil
+}
+
+// applyFetchMetadata populates standard Accept and W3C Fetch Metadata headers
+// (Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest) when not already specified.
+func applyFetchMetadata(req *http.Request, isNav bool) {
+	if req == nil || req.URL == nil {
+		return
+	}
+	if req.Header.Get("Accept") == "" {
+		if isNav {
+			req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
+		} else {
+			req.Header.Set("Accept", "*/*")
+		}
+	}
+	if req.Header.Get("Sec-Fetch-Dest") == "" {
+		if isNav || strings.Contains(req.Header.Get("Accept"), "text/html") {
+			req.Header.Set("Sec-Fetch-Dest", "document")
+		} else {
+			req.Header.Set("Sec-Fetch-Dest", "empty")
+		}
+	}
+	if req.Header.Get("Sec-Fetch-Mode") == "" {
+		if isNav || req.Header.Get("Sec-Fetch-Dest") == "document" {
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+		} else {
+			req.Header.Set("Sec-Fetch-Mode", "cors")
+		}
+	}
+	if req.Header.Get("Sec-Fetch-Site") == "" {
+		req.Header.Set("Sec-Fetch-Site", fetchSite(req))
+	}
+	if isNav && req.Header.Get("Sec-Fetch-User") == "" {
+		req.Header.Set("Sec-Fetch-User", "?1")
+	}
+}
+
+func fetchSite(req *http.Request) string {
+	src := req.Header.Get("Origin")
+	if src == "" {
+		src = req.Header.Get("Referer")
+	}
+	if src == "" {
+		return "none"
+	}
+	su, err := url.Parse(src)
+	if err != nil || su.Host == "" {
+		return "none"
+	}
+	if strings.EqualFold(su.Scheme, req.URL.Scheme) && strings.EqualFold(su.Host, req.URL.Host) {
+		return "same-origin"
+	}
+	sh := strings.ToLower(su.Hostname())
+	dh := strings.ToLower(req.URL.Hostname())
+	if sh == dh || strings.HasSuffix(sh, "."+dh) || strings.HasSuffix(dh, "."+sh) {
+		return "same-site"
+	}
+	return "cross-site"
 }
 
 func getFile(u *url.URL) (*Response, error) {
@@ -254,6 +313,7 @@ func (f *Fetcher) getHTTP(ctx context.Context, u *url.URL) (*Response, error) {
 	}
 	req.Header.Set("User-Agent", f.ua())
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	applyFetchMetadata(req, true)
 
 	var ent *cache.Entry
 	if f.Cache != nil {

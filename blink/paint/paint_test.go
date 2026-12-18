@@ -65,3 +65,29 @@ func hasDarkText(img *image.NRGBA) bool {
 	}
 	return false
 }
+
+func TestOverflowHiddenClipsTranslatedChild(t *testing.T) {
+	html := `<!doctype html><html><head><style>
+		* { box-sizing: border-box; margin: 0; padding: 0; }
+		body { background: #ffffff; }
+		#clip { margin-left: 100px; width: 100px; height: 100px; overflow: hidden; background: #ffffff; }
+		#shifted { width: 100px; height: 100px; background: #ff0000; transform: translateX(-100%); }
+	</style></head><body><div id="clip"><div id="shifted"></div></div></body></html>`
+	doc, err := dom.ParseString(html)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := css.Parse(css.UserAgent, css.OriginUA, &order)
+	rules = append(rules, css.Parse(doc.First("style").TextContent(), css.OriginAuthor, &order)...)
+	styles := css.Apply(doc, rules)
+	root := layout.Layout(doc, styles, nil, skia.NewFonts(), 300)
+	img := Paint(root, 300)
+	// #shifted moved to x=0..100, which is outside #clip (x=100..200, overflow:hidden).
+	// Pixel at (50, 50) must stay white, not red.
+	c := img.NRGBAAt(50, 50)
+	if c.R != 255 || c.G != 255 || c.B != 255 {
+		t.Fatalf("expected clipped child outside overflow:hidden not to paint at (50,50), got %+v", c)
+	}
+}
+

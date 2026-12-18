@@ -9,3 +9,4 @@
 *.db-shm
 mac-app/.build/
 mac-app/build/
+.DS_Store

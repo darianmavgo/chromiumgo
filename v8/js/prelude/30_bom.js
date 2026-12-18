@@ -371,18 +371,29 @@
   // ---- navigator ----------------------------------------------------------
   const ua = host("userAgent") || "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ChromiumGo/0.1";
   class MediaStreamTrack extends EventTarget {
-    constructor(kind = "video", label = "") {
+    constructor(kind = "video", label = "", opts = {}) {
       super();
-      this.id = crypto.randomUUID();
+      this.id = opts.id || crypto.randomUUID();
       this.kind = kind;
       this.label = label;
-      this.enabled = true;
+      this._enabled = true;
       this.muted = false;
       this.readyState = "live";
+      this._settings = opts.settings || (kind === "video" ? { width: 640, height: 360, frameRate: 30 } : { sampleRate: 48000, channelCount: 1 });
+      this._hostBacked = !!opts.hostBacked;
     }
-    stop() { this.readyState = "ended"; }
-    clone() { return new MediaStreamTrack(this.kind, this.label); }
-    getSettings() { return this.kind === "video" ? { width: 640, height: 480, frameRate: 30 } : { sampleRate: 48000, channelCount: 1 }; }
+    get enabled() { return this._enabled; }
+    set enabled(v) {
+      this._enabled = !!v;
+      if (this._hostBacked) host("mediaTrackEnabled", this.id, this._enabled);
+    }
+    stop() {
+      if (this.readyState === "ended") return;
+      this.readyState = "ended";
+      if (this._hostBacked) host("mediaTrackStop", this.id);
+    }
+    clone() { return new MediaStreamTrack(this.kind, this.label, { settings: { ...this._settings } }); }
+    getSettings() { return { ...this._settings }; }
     getCapabilities() { return {}; }
     getConstraints() { return {}; }
     applyConstraints() { return Promise.resolve(); }
@@ -404,8 +415,22 @@
   define(g, "MediaStreamTrack", MediaStreamTrack);
   define(g, "MediaStream", MediaStream);
 
+  function __extractConstraintNum(c, key, def) {
+    if (!c || typeof c !== "object") return def;
+    const v = c[key];
+    if (typeof v === "number") return v;
+    if (v && typeof v === "object") return Number(v.exact ?? v.ideal ?? def) || def;
+    return def;
+  }
   const mediaDevices = Object.assign(new EventTarget(), {
     enumerateDevices() {
+      const raw = host("mediaEnumerate");
+      if (typeof raw === "string" && raw) {
+        try {
+          const list = JSON.parse(raw);
+          return Promise.resolve(list.map((d) => Object.assign(d, { toJSON() { return { deviceId: d.deviceId, groupId: d.groupId, kind: d.kind, label: d.label }; } })));
+        } catch (_) {}
+      }
       return Promise.resolve([
         { deviceId: "default", groupId: "g1", kind: "audioinput", label: "ChromiumGo Virtual Mic", toJSON() { return this; } },
         { deviceId: "default", groupId: "g1", kind: "audiooutput", label: "ChromiumGo Virtual Speaker", toJSON() { return this; } },
@@ -413,9 +438,28 @@
       ]);
     },
     getUserMedia(constraints = {}) {
+      const wantVideo = !!constraints.video;
+      const wantAudio = !!constraints.audio;
+      const w = __extractConstraintNum(constraints.video, "width", 640);
+      const h = __extractConstraintNum(constraints.video, "height", 360);
+      const fps = __extractConstraintNum(constraints.video, "frameRate", 30);
+      const raw = host("mediaGetUserMedia", wantVideo, wantAudio, w, h, fps);
+      if (typeof raw === "string" && raw) {
+        try {
+          const descs = JSON.parse(raw);
+          const tracks = descs.map((d) => new MediaStreamTrack(d.kind, d.label, {
+            id: d.id,
+            hostBacked: true,
+            settings: d.kind === "video"
+              ? { width: d.width, height: d.height, frameRate: d.frameRate }
+              : { sampleRate: d.sampleRate, channelCount: 1 },
+          }));
+          return Promise.resolve(new MediaStream(tracks));
+        } catch (_) {}
+      }
       const tracks = [];
-      if (constraints.audio) tracks.push(new MediaStreamTrack("audio", "ChromiumGo Virtual Mic"));
-      if (constraints.video) tracks.push(new MediaStreamTrack("video", "ChromiumGo Virtual Camera"));
+      if (wantAudio) tracks.push(new MediaStreamTrack("audio", "ChromiumGo Virtual Mic"));
+      if (wantVideo) tracks.push(new MediaStreamTrack("video", "ChromiumGo Virtual Camera"));
       return Promise.resolve(new MediaStream(tracks));
     },
     getDisplayMedia() { return Promise.reject(new DOMException("NotAllowedError", "NotAllowedError")); },
@@ -942,29 +986,115 @@
   });
 
   // ---- WebSocket / WebRTC / WebAudio Foundations (Google Meet targets) ----
+  const __wsMap = new Map();
+  let __wsNextId = 1;
+  function __bytesToB64(u8) {
+    let s = "";
+    for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+    return btoa(s);
+  }
+  function __b64ToBytes(b64) {
+    const bin = atob(String(b64 || ""));
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+  }
   class WebSocket extends EventTarget {
     constructor(url, protocols = []) {
       super();
       this.url = String(url);
       this.protocol = "";
+      this.extensions = "";
       this.readyState = 0;
       this.bufferedAmount = 0;
       this.binaryType = "blob";
-      this._protocols = protocols;
+      const protos = typeof protocols === "string" ? [protocols] : Array.isArray(protocols) ? protocols.map(String) : [];
+      this._protocols = protos;
+      this._id = __wsNextId++;
+      __wsMap.set(this._id, this);
+      host("wsOpen", this._id, this.url, JSON.stringify(protos));
     }
-    send() {}
-    close(code = 1000, reason = "") { this.readyState = 3; this.dispatchEvent(new CloseEvent("close", { code, reason, wasClean: true })); }
+    send(data) {
+      if (this.readyState === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");
+      if (this.readyState !== 1) return;
+      if (data instanceof ArrayBuffer) {
+        host("wsSendBin", this._id, __bytesToB64(new Uint8Array(data)));
+      } else if (ArrayBuffer.isView(data)) {
+        host("wsSendBin", this._id, __bytesToB64(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)));
+      } else if (data instanceof Blob) {
+        host("wsSendText", this._id, data._text || "");
+      } else {
+        host("wsSendText", this._id, String(data));
+      }
+    }
+    close(code = 1000, reason = "") {
+      if (this.readyState >= 2) return;
+      this.readyState = 2;
+      host("wsClose", this._id, Number(code) || 1000, String(reason || ""));
+    }
   }
   WebSocket.CONNECTING = 0; WebSocket.OPEN = 1; WebSocket.CLOSING = 2; WebSocket.CLOSED = 3;
+  WebSocket.prototype.CONNECTING = 0; WebSocket.prototype.OPEN = 1; WebSocket.prototype.CLOSING = 2; WebSocket.prototype.CLOSED = 3;
   g.__defineHandlers(WebSocket.prototype, ["onopen", "onmessage", "onerror", "onclose"]);
+  g.__wsOpen = (id, protocol) => {
+    const ws = __wsMap.get(id);
+    if (!ws || ws.readyState !== 0) return;
+    ws.readyState = 1;
+    ws.protocol = String(protocol || "");
+    ws.dispatchEvent(new Event("open"));
+  };
+  g.__wsMsg = (id, isBinary, data) => {
+    const ws = __wsMap.get(id);
+    if (!ws || ws.readyState !== 1) return;
+    let payload = data;
+    if (isBinary) {
+      const u8 = __b64ToBytes(data);
+      payload = ws.binaryType === "arraybuffer" ? u8.buffer : new Blob([u8]);
+    }
+    ws.dispatchEvent(new MessageEvent("message", { data: payload, origin: ws.url }));
+  };
+  g.__wsError = (id) => {
+    const ws = __wsMap.get(id);
+    if (!ws) return;
+    ws.dispatchEvent(new Event("error"));
+  };
+  g.__wsClose = (id, code, reason, wasClean) => {
+    const ws = __wsMap.get(id);
+    if (!ws) return;
+    __wsMap.delete(id);
+    ws.readyState = 3;
+    ws.dispatchEvent(new CloseEvent("close", { code: Number(code) || 1005, reason: String(reason || ""), wasClean: !!wasClean }));
+  };
   define(g, "WebSocket", WebSocket);
 
+  const __rtcPeers = new Map();
+  const __rtcDCs = new Map();
   class RTCSessionDescription { constructor(init = {}) { this.type = init.type || ""; this.sdp = init.sdp || ""; } toJSON() { return { type: this.type, sdp: this.sdp }; } }
   class RTCIceCandidate { constructor(init = {}) { this.candidate = init.candidate || ""; this.sdpMid = init.sdpMid ?? null; this.sdpMLineIndex = init.sdpMLineIndex ?? null; } toJSON() { return { candidate: this.candidate, sdpMid: this.sdpMid, sdpMLineIndex: this.sdpMLineIndex }; } }
   class RTCDataChannel extends EventTarget {
-    constructor(label) { super(); this.label = String(label || ""); this.readyState = "connecting"; }
-    send() {} close() { this.readyState = "closed"; }
+    constructor(label, dcId = 0) {
+      super();
+      this.label = String(label || "");
+      this._id = dcId;
+      this.readyState = "connecting";
+      this.binaryType = "arraybuffer";
+    }
+    send(data) {
+      if (!this._id) return;
+      if (data instanceof ArrayBuffer) {
+        host("rtcDCSendBin", this._id, __bytesToB64(new Uint8Array(data)));
+      } else if (ArrayBuffer.isView(data)) {
+        host("rtcDCSendBin", this._id, __bytesToB64(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)));
+      } else {
+        host("rtcDCSendText", this._id, String(data));
+      }
+    }
+    close() {
+      this.readyState = "closed";
+      if (this._id) host("rtcDCClose", this._id);
+    }
   }
+  g.__defineHandlers(RTCDataChannel.prototype, ["onopen", "onmessage", "onerror", "onclose"]);
   class RTCPeerConnection extends EventTarget {
     constructor(cfg = {}) {
       super();
@@ -978,22 +1108,166 @@
       this._senders = [];
       this._receivers = [];
       this._transceivers = [];
+      const id = host("rtcNew", JSON.stringify(cfg || {}));
+      this._id = typeof id === "number" ? id : 0;
+      if (this._id) __rtcPeers.set(this._id, this);
     }
-    createOffer() { return Promise.resolve(new RTCSessionDescription({ type: "offer", sdp: "v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" })); }
-    createAnswer() { return Promise.resolve(new RTCSessionDescription({ type: "answer", sdp: "v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" })); }
-    setLocalDescription(d) { this.localDescription = d ? new RTCSessionDescription(d) : null; return Promise.resolve(); }
-    setRemoteDescription(d) { this.remoteDescription = d ? new RTCSessionDescription(d) : null; return Promise.resolve(); }
-    addIceCandidate() { return Promise.resolve(); }
-    addTrack(track, ...streams) { const s = { track, streams, replaceTrack: () => Promise.resolve(), getParameters: () => ({ encodings: [] }), setParameters: () => Promise.resolve() }; this._senders.push(s); return s; }
+    createOffer() {
+      if (this._id) {
+        const raw = host("rtcCreateOffer", this._id);
+        if (typeof raw === "string" && raw) {
+          const d = JSON.parse(raw);
+          if (d.error) return Promise.reject(new Error(d.error));
+          return Promise.resolve(new RTCSessionDescription(d));
+        }
+      }
+      return Promise.resolve(new RTCSessionDescription({ type: "offer", sdp: "v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" }));
+    }
+    createAnswer() {
+      if (this._id) {
+        const raw = host("rtcCreateAnswer", this._id);
+        if (typeof raw === "string" && raw) {
+          const d = JSON.parse(raw);
+          if (d.error) return Promise.reject(new Error(d.error));
+          return Promise.resolve(new RTCSessionDescription(d));
+        }
+      }
+      return Promise.resolve(new RTCSessionDescription({ type: "answer", sdp: "v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" }));
+    }
+    setLocalDescription(d) {
+      this.localDescription = d ? new RTCSessionDescription(d) : null;
+      if (this._id && d) {
+        const err = host("rtcSetLocal", this._id, d.type || "", d.sdp || "");
+        if (typeof err === "string" && err) return Promise.reject(new Error(err));
+      }
+      return Promise.resolve();
+    }
+    setRemoteDescription(d) {
+      this.remoteDescription = d ? new RTCSessionDescription(d) : null;
+      if (this._id && d) {
+        const err = host("rtcSetRemote", this._id, d.type || "", d.sdp || "");
+        if (typeof err === "string" && err) return Promise.reject(new Error(err));
+      }
+      return Promise.resolve();
+    }
+    addIceCandidate(c) {
+      if (this._id && c) {
+        const err = host("rtcAddIce", this._id, JSON.stringify(typeof c.toJSON === "function" ? c.toJSON() : c));
+        if (typeof err === "string" && err) return Promise.reject(new Error(err));
+      }
+      return Promise.resolve();
+    }
+    addTrack(track, ...streams) {
+      const s = { track, streams, replaceTrack: () => Promise.resolve(), getParameters: () => ({ encodings: [] }), setParameters: () => Promise.resolve() };
+      this._senders.push(s);
+      if (this._id && track) {
+        host("rtcAddTrack", this._id, track.kind || "video", track.id || "", (streams[0] && streams[0].id) || "");
+      }
+      return s;
+    }
     removeTrack() {}
     addTransceiver(kind) { const t = { mid: null, sender: { track: null }, receiver: { track: new MediaStreamTrack(typeof kind === "string" ? kind : "video") }, direction: "sendrecv", stop() {} }; this._transceivers.push(t); return t; }
-    createDataChannel(label) { return new RTCDataChannel(label); }
+    createDataChannel(label) {
+      let dcId = 0;
+      if (this._id) {
+        const id = host("rtcCreateDC", this._id, String(label || ""));
+        if (typeof id === "number") dcId = id;
+      }
+      const dc = new RTCDataChannel(label, dcId);
+      if (dcId) __rtcDCs.set(dcId, dc);
+      return dc;
+    }
     getSenders() { return this._senders.slice(); }
     getReceivers() { return this._receivers.slice(); }
     getTransceivers() { return this._transceivers.slice(); }
-    getStats() { return Promise.resolve(new Map()); }
-    close() { this.signalingState = "closed"; this.connectionState = "closed"; this.iceConnectionState = "closed"; }
+    getStats() {
+      const m = new Map();
+      if (this._id) {
+        const raw = host("rtcGetStats", this._id);
+        if (typeof raw === "string" && raw) {
+          try {
+            const obj = JSON.parse(raw);
+            for (const [k, v] of Object.entries(obj)) m.set(k, v);
+          } catch (_) {}
+        }
+      }
+      return Promise.resolve(m);
+    }
+    close() {
+      this.signalingState = "closed";
+      this.connectionState = "closed";
+      this.iceConnectionState = "closed";
+      if (this._id) {
+        __rtcPeers.delete(this._id);
+        host("rtcClose", this._id);
+        this._id = 0;
+      }
+    }
   }
+  g.__rtcIce = (pcId, candJSON) => {
+    const pc = __rtcPeers.get(pcId);
+    if (!pc) return;
+    let cand = null;
+    if (candJSON) {
+      try { cand = new RTCIceCandidate(JSON.parse(candJSON)); } catch (_) {}
+    }
+    const ev = new Event("icecandidate");
+    ev.candidate = cand;
+    pc.dispatchEvent(ev);
+  };
+  g.__rtcState = (pcId, conn, ice, gather, sig) => {
+    const pc = __rtcPeers.get(pcId);
+    if (!pc) return;
+    const prevConn = pc.connectionState;
+    const prevIce = pc.iceConnectionState;
+    const prevSig = pc.signalingState;
+    if (conn) pc.connectionState = conn;
+    if (ice) pc.iceConnectionState = ice;
+    if (gather) pc.iceGatheringState = gather;
+    if (sig) pc.signalingState = sig;
+    if (conn && conn !== prevConn) pc.dispatchEvent(new Event("connectionstatechange"));
+    if (ice && ice !== prevIce) pc.dispatchEvent(new Event("iceconnectionstatechange"));
+    if (sig && sig !== prevSig) pc.dispatchEvent(new Event("signalingstatechange"));
+  };
+  g.__rtcDC = (pcId, dcId, label) => {
+    const pc = __rtcPeers.get(pcId);
+    if (!pc) return;
+    const dc = new RTCDataChannel(label, dcId);
+    __rtcDCs.set(dcId, dc);
+    const ev = new Event("datachannel");
+    ev.channel = dc;
+    pc.dispatchEvent(ev);
+  };
+  g.__rtcDCOpen = (dcId) => {
+    const dc = __rtcDCs.get(dcId);
+    if (!dc) return;
+    dc.readyState = "open";
+    dc.dispatchEvent(new Event("open"));
+  };
+  g.__rtcDCMsg = (dcId, isBin, data) => {
+    const dc = __rtcDCs.get(dcId);
+    if (!dc) return;
+    const payload = isBin ? __b64ToBytes(data).buffer : data;
+    dc.dispatchEvent(new MessageEvent("message", { data: payload }));
+  };
+  g.__rtcDCClose = (dcId) => {
+    const dc = __rtcDCs.get(dcId);
+    if (!dc) return;
+    __rtcDCs.delete(dcId);
+    dc.readyState = "closed";
+    dc.dispatchEvent(new Event("close"));
+  };
+  g.__rtcTrack = (pcId, trackId, kind, streamId) => {
+    const pc = __rtcPeers.get(pcId);
+    if (!pc) return;
+    const track = new MediaStreamTrack(kind || "video", "Remote " + (kind || "video"), { id: trackId });
+    const stream = new MediaStream([track]);
+    if (streamId) stream.id = streamId;
+    const ev = new Event("track");
+    ev.track = track;
+    ev.streams = [stream];
+    pc.dispatchEvent(ev);
+  };
   g.__defineHandlers(RTCPeerConnection.prototype, ["onicecandidate", "ontrack", "ondatachannel", "onnegotiationneeded", "oniceconnectionstatechange", "onconnectionstatechange", "onsignalingstatechange"]);
   define(g, "RTCSessionDescription", RTCSessionDescription);
   define(g, "RTCIceCandidate", RTCIceCandidate);
@@ -1003,12 +1277,55 @@
   define(g, "RTCRtpSender", { getCapabilities: () => ({ codecs: [{ mimeType: "video/VP8" }, { mimeType: "audio/opus" }], headerExtensions: [] }) });
   define(g, "RTCRtpReceiver", { getCapabilities: () => ({ codecs: [{ mimeType: "video/VP8" }, { mimeType: "audio/opus" }], headerExtensions: [] }) });
 
+  class AudioBuffer {
+    constructor(opts = {}) {
+      this.numberOfChannels = Math.max(1, Number(opts.numberOfChannels) || 1);
+      this.length = Math.max(1, Number(opts.length) || 1);
+      this.sampleRate = Number(opts.sampleRate) || 48000;
+      this.duration = this.length / this.sampleRate;
+      this._channels = [];
+      for (let i = 0; i < this.numberOfChannels; i++) this._channels.push(new Float32Array(this.length));
+    }
+    getChannelData(ch = 0) { return this._channels[ch] || new Float32Array(this.length); }
+    copyFromChannel(dst, ch = 0, off = 0) { dst.set(this.getChannelData(ch).subarray(off, off + dst.length)); }
+    copyToChannel(src, ch = 0, off = 0) { this.getChannelData(ch).set(src, off); }
+  }
+  define(g, "AudioBuffer", AudioBuffer);
+
   class AudioContext extends EventTarget {
-    constructor() { super(); this.state = "running"; this.sampleRate = 48000; this.currentTime = 0; this.destination = {}; }
-    createGain() { return { gain: { value: 1, setValueAtTime() {} }, connect() {}, disconnect() {} }; }
-    createAnalyser() { return { fftSize: 2048, frequencyBinCount: 1024, getByteFrequencyData() {}, getFloatTimeDomainData() {}, connect() {}, disconnect() {} }; }
-    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-    createMediaStreamDestination() { return { stream: new MediaStream() }; }
+    constructor(opts = {}) {
+      super();
+      this.state = "running";
+      this.sampleRate = Number(opts.sampleRate) || 48000;
+      this._startMs = performance.now();
+      this.destination = { maxChannelCount: 2, numberOfInputs: 1, numberOfOutputs: 0, connect() {}, disconnect() {} };
+    }
+    get currentTime() { return Math.max(0, (performance.now() - this._startMs) / 1000); }
+    createBuffer(channels, length, sampleRate) {
+      return new AudioBuffer({ numberOfChannels: channels, length, sampleRate: sampleRate || this.sampleRate });
+    }
+    createBufferSource() {
+      return Object.assign(new EventTarget(), {
+        buffer: null, loop: false, playbackRate: { value: 1 },
+        connect() {}, disconnect() {}, start() {}, stop() {},
+      });
+    }
+    createOscillator() {
+      return Object.assign(new EventTarget(), {
+        type: "sine", frequency: { value: 440, setValueAtTime() {} },
+        connect() {}, disconnect() {}, start() {}, stop() {},
+      });
+    }
+    createGain() { return { gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {}, disconnect() {} }; }
+    createBiquadFilter() { return { type: "lowpass", frequency: { value: 350, setValueAtTime() {} }, Q: { value: 1 }, connect() {}, disconnect() {} }; }
+    createDynamicsCompressor() { return { threshold: { value: -24 }, ratio: { value: 12 }, connect() {}, disconnect() {} }; }
+    createAnalyser() { return { fftSize: 2048, frequencyBinCount: 1024, getByteFrequencyData(a) { if (a) a.fill(0); }, getFloatTimeDomainData(a) { if (a) a.fill(0); }, connect() {}, disconnect() {} }; }
+    createScriptProcessor(bufSize = 1024, inCh = 1, outCh = 1) {
+      return Object.assign(new EventTarget(), { bufferSize: bufSize, numberOfInputs: inCh, numberOfOutputs: outCh, connect() {}, disconnect() {} });
+    }
+    createMediaStreamSource(stream) { return { mediaStream: stream, connect() {}, disconnect() {} }; }
+    createMediaStreamDestination() { return { stream: new MediaStream(), connect() {}, disconnect() {} }; }
+    decodeAudioData() { return Promise.resolve(this.createBuffer(1, this.sampleRate / 10, this.sampleRate)); }
     resume() { this.state = "running"; return Promise.resolve(); }
     suspend() { this.state = "suspended"; return Promise.resolve(); }
     close() { this.state = "closed"; return Promise.resolve(); }
@@ -1036,28 +1353,113 @@
   define(g, "caches", { open: () => Promise.reject(new Error("caches unsupported")), keys: () => Promise.resolve([]) });
 
   // ---- WebAssembly JS API (backed by wazero via __wasm) -------------------
+  const __wasmImports = new Map();
+  const __wasmMemories = new Map();
+  let __wasmNextId = 1;
+
+  g.__wasmImportCall = (id, modName, fnName, ...args) => {
+    const imp = __wasmImports.get(id);
+    const fn = imp && imp[modName] && imp[modName][fnName];
+    if (typeof fn === "function") return fn(...args);
+    return 0;
+  };
+  g.__wasmMemSyncFromGo = (id, b64) => {
+    const mem = __wasmMemories.get(id);
+    if (!mem || !b64) return;
+    const u8 = __b64ToBytes(b64);
+    if (mem.buffer.byteLength !== u8.byteLength) {
+      mem.buffer = new ArrayBuffer(u8.byteLength);
+    }
+    new Uint8Array(mem.buffer).set(u8);
+  };
+  g.__wasmMemSyncToGo = (id) => {
+    const mem = __wasmMemories.get(id);
+    if (!mem) return "";
+    return __bytesToB64(new Uint8Array(mem.buffer));
+  };
+
   class WasmModule {
     constructor(bytes) { this._b64 = bytesToB64(bytes); }
   }
-  class WasmInstance {
-    constructor(mod) {
-      const m = mod instanceof WasmModule ? mod : new WasmModule(mod);
-      const [id, fnNames] = __wasm("instantiate", m._b64);
-      this._id = id;
-      this.exports = {};
-      for (const name of fnNames || []) {
-        this.exports[name] = (...args) => __wasm("call", id, name, ...args);
+  class WasmMemory {
+    constructor(desc = { initial: 1 }) {
+      this._instId = 0;
+      this.buffer = new ArrayBuffer((desc.initial || 1) * 65536);
+    }
+    grow(delta) {
+      const d = Number(delta) || 0;
+      if (this._instId) {
+        const prev = __wasm("memGrow", this._instId, d);
+        if (prev < 0) throw new RangeError("WebAssembly.Memory.grow failed");
+        const next = new ArrayBuffer((prev + d) * 65536);
+        new Uint8Array(next).set(new Uint8Array(this.buffer));
+        this.buffer = next;
+        return prev;
       }
+      const old = this.buffer.byteLength / 65536;
+      const next = new ArrayBuffer((old + d) * 65536);
+      new Uint8Array(next).set(new Uint8Array(this.buffer));
+      this.buffer = next;
+      return old;
     }
   }
-  class WasmMemory {
-    constructor(desc = { initial: 1 }) { this.buffer = new ArrayBuffer((desc.initial || 1) * 65536); }
-    grow(delta) { const old = this.buffer.byteLength / 65536; this.buffer = new ArrayBuffer((old + delta) * 65536); return old; }
+  class WasmTable {
+    constructor(desc = { initial: 0, element: "anyfunc" }) {
+      this._items = new Array(desc.initial || 0).fill(null);
+      this.element = desc.element || "anyfunc";
+    }
+    get length() { return this._items.length; }
+    get(i) { return this._items[i] ?? null; }
+    set(i, v) { this._items[i] = v; }
+    grow(delta, val = null) {
+      const old = this._items.length;
+      for (let i = 0; i < (Number(delta) || 0); i++) this._items.push(val);
+      return old;
+    }
+  }
+  class WasmGlobal {
+    constructor(desc = { value: "i32", mutable: false }, val = 0) {
+      this._desc = desc;
+      this.value = val;
+    }
+    valueOf() { return this.value; }
+  }
+  class WasmInstance {
+    constructor(mod, imports = {}) {
+      const m = mod instanceof WasmModule ? mod : new WasmModule(mod);
+      const id = __wasmNextId++;
+      __wasmImports.set(id, imports || {});
+      const [instId, fnNames, memName, memSize] = __wasm("instantiate", id, m._b64);
+      this._id = instId;
+      this.exports = {};
+      let mem = null;
+      if (memName) {
+        mem = new WasmMemory({ initial: Math.max(1, Math.ceil((memSize || 65536) / 65536)) });
+        mem._instId = instId;
+        __wasmMemories.set(instId, mem);
+        const initB64 = __wasm("memRead", instId);
+        if (initB64) g.__wasmMemSyncFromGo(instId, initB64);
+        this.exports[memName] = mem;
+      }
+      for (const name of fnNames || []) {
+        this.exports[name] = (...args) => {
+          if (mem) __wasm("memWrite", instId, __bytesToB64(new Uint8Array(mem.buffer)));
+          const res = __wasm("call", instId, name, ...args);
+          if (mem) {
+            const afterB64 = __wasm("memRead", instId);
+            if (afterB64) g.__wasmMemSyncFromGo(instId, afterB64);
+          }
+          return res;
+        };
+      }
+    }
   }
   define(g, "WebAssembly", {
     Module: WasmModule,
     Instance: WasmInstance,
     Memory: WasmMemory,
+    Table: WasmTable,
+    Global: WasmGlobal,
     CompileError: class CompileError extends Error {},
     LinkError: class LinkError extends Error {},
     RuntimeError: class RuntimeError extends Error {},
@@ -1066,10 +1468,10 @@
     instantiate: (src, imports) => {
       try {
         if (src instanceof WasmModule) {
-          return Promise.resolve(new WasmInstance(src));
+          return Promise.resolve(new WasmInstance(src, imports));
         }
         const mod = new WasmModule(src);
-        const inst = new WasmInstance(mod);
+        const inst = new WasmInstance(mod, imports);
         return Promise.resolve({ module: mod, instance: inst });
       } catch (e) {
         return Promise.reject(e);

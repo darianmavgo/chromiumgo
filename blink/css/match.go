@@ -8,13 +8,24 @@ import (
 
 // Match reports whether sel matches element n.
 func Match(sel Selector, n *dom.Node) bool {
-	return len(sel.Parts) > 0 && matchFrom(sel, len(sel.Parts)-1, n)
+	return MatchScope(sel, n, nil)
+}
+
+// MatchScope reports whether sel matches element n with :scope bound to scope
+// (when scope is an element; otherwise :scope matches :root).
+func MatchScope(sel Selector, n, scope *dom.Node) bool {
+	return len(sel.Parts) > 0 && matchFrom(sel, len(sel.Parts)-1, n, scope)
 }
 
 // MatchAny reports whether any selector in the list matches n.
 func MatchAny(list []Selector, n *dom.Node) bool {
+	return MatchAnyScope(list, n, nil)
+}
+
+// MatchAnyScope reports whether any selector in the list matches n with :scope bound to scope.
+func MatchAnyScope(list []Selector, n, scope *dom.Node) bool {
 	for _, s := range list {
-		if Match(s, n) {
+		if MatchScope(s, n, scope) {
 			return true
 		}
 	}
@@ -23,8 +34,8 @@ func MatchAny(list []Selector, n *dom.Node) bool {
 
 // matchFrom matches Parts[:i+1] with Parts[i] on n, backtracking over the
 // ancestors and siblings a loose combinator can reach.
-func matchFrom(sel Selector, i int, n *dom.Node) bool {
-	if !matchCompound(sel.Parts[i], n) {
+func matchFrom(sel Selector, i int, n, scope *dom.Node) bool {
+	if !matchCompound(sel.Parts[i], n, scope) {
 		return false
 	}
 	if i == 0 {
@@ -32,18 +43,18 @@ func matchFrom(sel Selector, i int, n *dom.Node) bool {
 	}
 	switch sel.Combs[i-1] {
 	case '>':
-		return matchFrom(sel, i-1, n.Parent)
+		return matchFrom(sel, i-1, n.Parent, scope)
 	case '+':
-		return matchFrom(sel, i-1, prevElement(n))
+		return matchFrom(sel, i-1, prevElement(n), scope)
 	case '~':
 		for p := prevElement(n); p != nil; p = prevElement(p) {
-			if matchFrom(sel, i-1, p) {
+			if matchFrom(sel, i-1, p, scope) {
 				return true
 			}
 		}
 	default:
 		for p := n.Parent; p != nil; p = p.Parent {
-			if matchFrom(sel, i-1, p) {
+			if matchFrom(sel, i-1, p, scope) {
 				return true
 			}
 		}
@@ -67,7 +78,7 @@ func prevElement(n *dom.Node) *dom.Node {
 	return nil
 }
 
-func matchCompound(c Compound, n *dom.Node) bool {
+func matchCompound(c Compound, n, scope *dom.Node) bool {
 	if n == nil || n.Type != dom.TypeElement {
 		return false
 	}
@@ -94,7 +105,7 @@ func matchCompound(c Compound, n *dom.Node) bool {
 		}
 	}
 	for _, p := range c.Pseudos {
-		if !matchPseudo(p, n) {
+		if !matchPseudo(p, n, scope) {
 			return false
 		}
 	}
@@ -137,7 +148,7 @@ func matchAttr(a AttrSel, n *dom.Node) bool {
 	return false
 }
 
-func matchPseudo(p Pseudo, n *dom.Node) bool {
+func matchPseudo(p Pseudo, n, scope *dom.Node) bool {
 	switch p.Name {
 	case "first-child":
 		return nth(n, 0, 1, false, false)
@@ -160,10 +171,15 @@ func matchPseudo(p Pseudo, n *dom.Node) bool {
 	case "nth-last-of-type":
 		return nth(n, p.A, p.B, true, true)
 	case "not":
-		return !MatchAny(p.Args, n)
+		return !MatchAnyScope(p.Args, n, scope)
 	case "is", "where":
-		return MatchAny(p.Args, n)
+		return MatchAnyScope(p.Args, n, scope)
 	case "root":
+		return n.Parent != nil && n.Parent.Type == dom.TypeDocument
+	case "scope":
+		if scope != nil && scope.Type == dom.TypeElement {
+			return n == scope
+		}
 		return n.Parent != nil && n.Parent.Type == dom.TypeDocument
 	case "empty":
 		for _, c := range n.Children {
