@@ -24,6 +24,17 @@ public final class BrowserStore {
     private var lastFrameSeq: UInt64 = 0
     private var suggestTask: Task<Void, Never>?
 
+    private var scrollInFlight: Bool = false
+    private var pendingScrollDX: Double = 0
+    private var pendingScrollDY: Double = 0
+    private var hasPendingScroll: Bool = false
+
+    private var hoverInFlight: Bool = false
+    private var pendingHover: (Double, Double)?
+
+    private var resizeInFlight: Bool = false
+    private var pendingResize: (Int, Int, Double)?
+
     public init() {}
 
     public var activeTab: TabInfo? {
@@ -244,9 +255,23 @@ public final class BrowserStore {
     }
 
     public func resizeViewport(width: Int, height: Int, scale: Double) {
-        guard let link = client, width >= 100, height >= 100 else { return }
-        Task {
-            let _: OKResult? = try? await link.call(method: HostMethod.viewportResize, params: ResizeParams(width: width, height: height, scale: scale))
+        guard client != nil, width >= 100, height >= 100 else { return }
+        pendingResize = (width, height, scale)
+        guard !resizeInFlight else { return }
+        resizeInFlight = true
+        Task { [weak self] in
+            await self?.drainResize()
+        }
+    }
+
+    private func drainResize() async {
+        defer { resizeInFlight = false }
+        while let (w, h, sc) = pendingResize, let link = client {
+            pendingResize = nil
+            let _: OKResult? = try? await link.call(
+                method: HostMethod.viewportResize,
+                params: ResizeParams(width: w, height: h, scale: sc)
+            )
         }
     }
 
@@ -260,8 +285,19 @@ public final class BrowserStore {
     }
 
     public func hover(x: Double, y: Double) {
-        guard let link = client else { return }
-        Task {
+        guard client != nil else { return }
+        pendingHover = (x, y)
+        guard !hoverInFlight else { return }
+        hoverInFlight = true
+        Task { [weak self] in
+            await self?.drainHover()
+        }
+    }
+
+    private func drainHover() async {
+        defer { hoverInFlight = false }
+        while let (x, y) = pendingHover, let link = client {
+            pendingHover = nil
             if let res: HoverResult = try? await link.call(method: HostMethod.inputHover, params: HoverParams(x: x, y: y)) {
                 self.hoverURL = res.linkURL ?? ""
                 self.cursorKind = res.cursor
@@ -270,8 +306,25 @@ public final class BrowserStore {
     }
 
     public func scroll(dx: Double = 0, dy: Double) {
-        guard let link = client else { return }
-        Task {
+        guard client != nil else { return }
+        pendingScrollDX += dx
+        pendingScrollDY += dy
+        hasPendingScroll = true
+        guard !scrollInFlight else { return }
+        scrollInFlight = true
+        Task { [weak self] in
+            await self?.drainScroll()
+        }
+    }
+
+    private func drainScroll() async {
+        defer { scrollInFlight = false }
+        while hasPendingScroll, let link = client {
+            let dx = pendingScrollDX
+            let dy = pendingScrollDY
+            pendingScrollDX = 0
+            pendingScrollDY = 0
+            hasPendingScroll = false
             let _: OKResult? = try? await link.call(method: HostMethod.inputScroll, params: ScrollParams(dx: dx, dy: dy))
         }
     }

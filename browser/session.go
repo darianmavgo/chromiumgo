@@ -617,13 +617,22 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 		t.Focused = nil
 		return
 	}
+	prevFocused := t.Focused
 	if el := closestInteractive(n); el != nil && (el.Tag == "input" || el.Tag == "textarea") {
 		t.Focused = el
 	} else {
 		t.Focused = nil
 	}
-	// Dispatch JS click event if the page has a live JS runtime.
+	// Dispatch blur/focus/click JS events if the page has a live JS runtime.
 	if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+		if prevFocused != nil && prevFocused != t.Focused {
+			pid := t.Page.JSDOM.ID(prevFocused)
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("blur", { bubbles: false })); })();`, pid), "blur")
+		}
+		if t.Focused != nil && t.Focused != prevFocused {
+			fid := t.Page.JSDOM.ID(t.Focused)
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("focus", { bubbles: false })); })();`, fid), "focus")
+		}
 		el := n
 		if el.Type != dom.TypeElement {
 			el = el.Parent
@@ -687,12 +696,45 @@ func (s *Session) KeyPress(k Key) {
 	t := s.ActiveTab()
 	if t != nil && t.Focused != nil && t.Page != nil && !k.Ctrl && !k.Alt {
 		if k.Name == "Escape" {
+			prev := t.Focused
 			t.Focused = nil
+			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+				pid := t.Page.JSDOM.ID(prev)
+				_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("blur", { bubbles: false })); })();`, pid), "blur")
+			}
 			s.dirtyFrame = true
+			return
+		}
+		if k.Name == "Enter" {
+			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+				id := t.Page.JSDOM.ID(t.Focused)
+				_ = t.Page.Eval(fmt.Sprintf(`(function(){
+					const el = __wrap(%d);
+					if (!el) return;
+					el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+					el.dispatchEvent(new Event("change", { bubbles: true }));
+					let p = el.parentNode;
+					while (p) {
+						if (p.tagName === "FORM") {
+							p.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+							break;
+						}
+						p = p.parentNode;
+					}
+					el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
+				})();`, id), "enter")
+				t.Box = t.Page.Layout(float64(s.cssW))
+				t.BoxW = float64(s.cssW)
+				_, t.DocH = t.Box.Extent()
+				s.clampTabScroll(t)
+				s.dirtyFrame = true
+				s.dirtyState = true
+			}
 			return
 		}
 		cur := t.Focused.Get("value")
 		changed := false
+		keyName := k.Name
 		switch {
 		case k.Name == "Backspace":
 			if len(cur) > 0 {
@@ -702,13 +744,21 @@ func (s *Session) KeyPress(k Key) {
 			}
 		case k.Rune >= 32:
 			cur += string(k.Rune)
+			keyName = string(k.Rune)
 			changed = true
 		}
 		if changed {
 			t.Focused.SetAttr("value", cur)
 			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
 				id := t.Page.JSDOM.ID(t.Focused)
-				_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) { el.value = %q; el.dispatchEvent(new Event("input", { bubbles: true })); } })();`, id, cur), "input")
+				_ = t.Page.Eval(fmt.Sprintf(`(function(){
+					const el = __wrap(%d);
+					if (!el) return;
+					el.dispatchEvent(new KeyboardEvent("keydown", { key: %q, bubbles: true, cancelable: true }));
+					el.value = %q;
+					el.dispatchEvent(new Event("input", { bubbles: true }));
+					el.dispatchEvent(new KeyboardEvent("keyup", { key: %q, bubbles: true }));
+				})();`, id, keyName, cur, keyName), "input")
 			}
 			t.Box = t.Page.Layout(float64(s.cssW))
 			t.BoxW = float64(s.cssW)

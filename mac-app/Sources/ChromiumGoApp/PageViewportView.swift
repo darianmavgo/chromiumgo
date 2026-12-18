@@ -183,7 +183,7 @@ final class PageCanvasNSView: NSView {
         default: name = nil
         }
 
-        let rune: String? = (name == nil) ? event.charactersIgnoringModifiers : nil
+        let rune: String? = (name == nil) ? ((ctrl || meta) ? event.charactersIgnoringModifiers : event.characters) : nil
         Task { @MainActor [weak self] in
             self?.store?.keyPress(rune: rune, name: name, ctrl: ctrl, alt: alt, shift: shift, meta: meta)
         }

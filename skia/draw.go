@@ -46,21 +46,31 @@ func fillPixels(dst *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
 	if x0 >= x1 || y0 >= y1 {
 		return
 	}
+	if c.A == 255 {
+		firstOff := dst.PixOffset(x0, y0)
+		rowLen := (x1 - x0) * 4
+		first := dst.Pix[firstOff : firstOff+rowLen]
+		for i := 0; i < len(first); i += 4 {
+			first[i] = c.R
+			first[i+1] = c.G
+			first[i+2] = c.B
+			first[i+3] = 255
+		}
+		for y := y0 + 1; y < y1; y++ {
+			off := dst.PixOffset(x0, y)
+			copy(dst.Pix[off:off+rowLen], first)
+		}
+		return
+	}
+	a := int(c.A)
+	inv := 255 - a
+	ra, ga, ba := int(c.R)*a, int(c.G)*a, int(c.B)*a
 	for y := y0; y < y1; y++ {
 		row := dst.Pix[dst.PixOffset(x0, y):dst.PixOffset(x1, y)]
 		for i := 0; i < len(row); i += 4 {
-			if c.A == 255 {
-				row[i] = c.R
-				row[i+1] = c.G
-				row[i+2] = c.B
-				row[i+3] = 255
-				continue
-			}
-			a := int(c.A)
-			inv := 255 - a
-			row[i] = uint8((int(c.R)*a + int(row[i])*inv) / 255)
-			row[i+1] = uint8((int(c.G)*a + int(row[i+1])*inv) / 255)
-			row[i+2] = uint8((int(c.B)*a + int(row[i+2])*inv) / 255)
+			row[i] = uint8((ra + int(row[i])*inv) / 255)
+			row[i+1] = uint8((ga + int(row[i+1])*inv) / 255)
+			row[i+2] = uint8((ba + int(row[i+2])*inv) / 255)
 			row[i+3] = 255
 		}
 	}

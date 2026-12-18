@@ -133,7 +133,57 @@ func (n *Node) Get(key string) string {
 	if n == nil || n.Attr == nil {
 		return ""
 	}
-	return n.Attr[strings.ToLower(key)]
+	if v, ok := n.Attr[key]; ok {
+		return v
+	}
+	if hasUpperASCII(key) {
+		return n.Attr[strings.ToLower(key)]
+	}
+	return ""
+}
+
+func hasUpperASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
+// HasClass reports whether want is one of the whitespace-separated class names
+// on n without allocating.
+func (n *Node) HasClass(want string) bool {
+	if n == nil || n.Attr == nil || want == "" {
+		return false
+	}
+	return HasClassWord(n.Attr["class"], want)
+}
+
+// HasClassWord reports whether want appears as a whitespace-delimited token in s.
+func HasClassWord(s, want string) bool {
+	wlen := len(want)
+	if wlen == 0 || len(s) < wlen {
+		return false
+	}
+	i := 0
+	for i < len(s) {
+		for i < len(s) && isHTMLSpace(s[i]) {
+			i++
+		}
+		start := i
+		for i < len(s) && !isHTMLSpace(s[i]) {
+			i++
+		}
+		if i-start == wlen && s[start:i] == want {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTMLSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
 
 // Classes returns the class attribute split on whitespace.

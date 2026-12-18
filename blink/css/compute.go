@@ -97,10 +97,11 @@ func Initial() *Style {
 // or tag name (mirroring Blink's RuleSet) so style computation avoids scanning
 // unrelated rules on every element.
 type RuleSet struct {
-	byID      map[string][]Rule
-	byClass   map[string][]Rule
-	byTag     map[string][]Rule
-	universal []Rule
+	byID          map[string][]Rule
+	byClass       map[string][]Rule
+	byTag         map[string][]Rule
+	universal     []Rule
+	hasPositional bool
 }
 
 // NewRuleSet builds an indexed RuleSet from rules.
@@ -111,6 +112,9 @@ func NewRuleSet(rules []Rule) *RuleSet {
 		byTag:   map[string][]Rule{},
 	}
 	for _, r := range rules {
+		if selectorIsPositional(r.Sel) {
+			rs.hasPositional = true
+		}
 		if len(r.Sel.Parts) == 0 {
 			rs.universal = append(rs.universal, r)
 			continue
@@ -130,17 +134,91 @@ func NewRuleSet(rules []Rule) *RuleSet {
 	return rs
 }
 
-// Apply computes a style for every element in doc using the indexed RuleSet.
+func selectorIsPositional(sel Selector) bool {
+	for _, comb := range sel.Combs {
+		if comb == '+' || comb == '~' {
+			return true
+		}
+	}
+	for _, part := range sel.Parts {
+		for _, p := range part.Pseudos {
+			switch p.Name {
+			case "first-child", "last-child", "only-child",
+				"first-of-type", "last-of-type", "only-of-type",
+				"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
+				"empty":
+				return true
+			case "not", "is", "where":
+				for _, a := range p.Args {
+					if selectorIsPositional(a) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+type shareKey struct {
+	parentCanon uint32
+	tag         string
+	class       string
+}
+
+type shareEntry struct {
+	st    *Style
+	canon uint32
+}
+
+// onlyClassOrEmpty reports whether n has no attributes other than "class"
+// (so no #id, inline style, or [attr] selector can distinguish it from a
+// sibling with the same tag and class).
+func onlyClassOrEmpty(n *dom.Node) bool {
+	switch len(n.Attr) {
+	case 0:
+		return true
+	case 1:
+		_, ok := n.Attr["class"]
+		return ok
+	default:
+		return false
+	}
+}
+
+// Apply computes a style for every element in doc using the indexed RuleSet
+// and ancestor-exact style sharing when no positional selectors are active.
 func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {
 	out := map[*dom.Node]*Style{}
 	var cand []Rule
-	var walk func(*dom.Node, *Style)
-	walk = func(n *dom.Node, parent *Style) {
+	var share map[shareKey]shareEntry
+	if !rs.hasPositional {
+		share = map[shareKey]shareEntry{}
+	}
+	var nextCanon uint32 = 1
+
+	var walk func(*dom.Node, *Style, uint32)
+	walk = func(n *dom.Node, parent *Style, parentCanon uint32) {
 		if parent == nil {
 			parent = Initial()
 		}
 		next := parent
+		curCanon := parentCanon
 		if n.Type == dom.TypeElement {
+			shareable := share != nil && onlyClassOrEmpty(n)
+			var sk shareKey
+			if shareable {
+				sk = shareKey{parentCanon: parentCanon, tag: n.Tag, class: n.Attr["class"]}
+				if ent, ok := share[sk]; ok {
+					out[n] = ent.st
+					next = ent.st
+					curCanon = ent.canon
+					for _, c := range n.Children {
+						walk(c, next, curCanon)
+					}
+					return
+				}
+			}
 			cand = cand[:0]
 			cand = append(cand, rs.universal...)
 			if tagRules := rs.byTag[n.Tag]; len(tagRules) > 0 {
@@ -152,38 +230,56 @@ func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {
 				}
 			}
 			if clsAttr := n.Get("class"); clsAttr != "" && len(rs.byClass) > 0 {
-				classes := strings.Fields(clsAttr)
-				if len(classes) == 1 {
-					if cr := rs.byClass[classes[0]]; len(cr) > 0 {
-						cand = append(cand, cr...)
+				// Zero-allocation whitespace scan of class attribute.
+				var seen map[string]bool
+				firstClass := ""
+				i := 0
+				for i < len(clsAttr) {
+					for i < len(clsAttr) && isSpace(clsAttr[i]) {
+						i++
 					}
-				} else {
-					var seen map[string]bool
-					for _, c := range classes {
-						cr := rs.byClass[c]
-						if len(cr) == 0 {
-							continue
-						}
+					start := i
+					for i < len(clsAttr) && !isSpace(clsAttr[i]) {
+						i++
+					}
+					if i == start {
+						break
+					}
+					c := clsAttr[start:i]
+					cr := rs.byClass[c]
+					if len(cr) == 0 {
+						continue
+					}
+					if firstClass == "" {
+						firstClass = c
+					} else if firstClass == c {
+						continue
+					} else {
 						if seen == nil {
-							seen = map[string]bool{c: true}
+							seen = map[string]bool{firstClass: true, c: true}
 						} else if seen[c] {
 							continue
 						} else {
 							seen[c] = true
 						}
-						cand = append(cand, cr...)
 					}
+					cand = append(cand, cr...)
 				}
 			}
 			st := Compute(n, parent, cand)
 			out[n] = st
 			next = st
+			nextCanon++
+			curCanon = nextCanon
+			if shareable {
+				share[sk] = shareEntry{st: st, canon: curCanon}
+			}
 		}
 		for _, c := range n.Children {
-			walk(c, next)
+			walk(c, next, curCanon)
 		}
 	}
-	walk(doc, nil)
+	walk(doc, nil, 0)
 	return out
 }
 
@@ -193,10 +289,11 @@ func Apply(doc *dom.Node, rules []Rule) map[*dom.Node]*Style {
 }
 
 type winner struct {
-	rank  int
-	spec  [3]int
-	order int
-	val   string
+	rank   int
+	spec   [3]int
+	order  int
+	val    string
+	parsed declParsed
 }
 
 func better(a, b winner) bool {
@@ -256,94 +353,135 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		},
 		Vars: parent.Vars,
 	}
-	wins := map[string]winner{}
-	consider := func(prop, val string, important bool, origin Origin, spec [3]int, order int) {
+
+	var wins [propCount]winner
+	var mask uint64
+	var customWins map[string]winner
+
+	consider := func(d Decl, origin Origin, spec [3]int, order int) {
 		rank := 1
 		if origin == OriginAuthor {
 			rank = 2
 		}
-		if important {
+		if d.Important {
 			if origin == OriginAuthor {
 				rank = 4
 			} else {
 				rank = 3
 			}
 		}
-		w := winner{rank, spec, order, val}
-		if old, ok := wins[prop]; !ok || better(w, old) {
-			wins[prop] = w
+		dp := d.parsed
+		if dp.id == propCustom && !strings.HasPrefix(d.Prop, "--") {
+			// Handle synthetic Decl constructed outside Parse().
+			dp = preparseDecl(d.Prop, d.Value)
+		}
+		w := winner{rank: rank, spec: spec, order: order, val: d.Value, parsed: dp}
+		if dp.id == propCustom {
+			if !strings.HasPrefix(d.Prop, "--") {
+				return
+			}
+			if customWins == nil {
+				customWins = map[string]winner{}
+			}
+			if old, ok := customWins[d.Prop]; !ok || better(w, old) {
+				customWins[d.Prop] = w
+			}
+			return
+		}
+		bit := uint64(1) << dp.id
+		if (mask&bit) == 0 || better(w, wins[dp.id]) {
+			wins[dp.id] = w
+			mask |= bit
 		}
 	}
+
 	for _, r := range rules {
 		if !Match(r.Sel, n) {
 			continue
 		}
 		for _, d := range r.Decls {
-			consider(d.Prop, d.Value, d.Important, r.Origin, r.Spec, d.Order)
+			consider(d, r.Origin, r.Spec, d.Order)
 		}
 	}
 	if inline := strings.TrimSpace(n.Get("style")); inline != "" {
 		ord := 0
 		for _, d := range parseDecls(inline, &ord) {
-			consider(d.Prop, d.Value, d.Important, OriginAuthor, [3]int{1, 0, 0}, 1<<30+d.Order)
+			consider(d, OriginAuthor, [3]int{1, 0, 0}, 1<<30+d.Order)
 		}
 	}
 
 	// Inherit and override CSS custom properties (--*).
-	var ownVars map[string]string
-	for prop, w := range wins {
-		if strings.HasPrefix(prop, "--") {
-			if ownVars == nil {
-				ownVars = map[string]string{}
-				for k, v := range parent.Vars {
-					ownVars[k] = v
-				}
-			}
+	if len(customWins) > 0 {
+		ownVars := make(map[string]string, len(parent.Vars)+len(customWins))
+		for k, v := range parent.Vars {
+			ownVars[k] = v
+		}
+		for prop, w := range customWins {
 			ownVars[prop] = strings.TrimSpace(w.val)
 		}
-	}
-	if ownVars != nil {
 		st.Vars = ownVars
 	}
-	valOf := func(prop string) (string, bool) {
-		w, ok := wins[prop]
-		if !ok {
-			return "", false
+
+	has := func(id propID) bool { return (mask & (uint64(1) << id)) != 0 }
+	strVal := func(id propID) string {
+		w := wins[id]
+		if w.parsed.hasVar {
+			return resolveVars(w.val, st.Vars, 0)
 		}
-		v := w.val
-		if strings.Contains(v, "var(") {
-			v = resolveVars(v, st.Vars, 0)
+		return w.val
+	}
+	lenVal := func(id propID) (Length, bool) {
+		w := wins[id]
+		if !w.parsed.hasVar {
+			return w.parsed.lenVal, w.parsed.lenOK
 		}
-		return v, true
+		return parseLen(resolveVars(w.val, st.Vars, 0))
+	}
+	colVal := func(id propID) (color.NRGBA, bool, bool) {
+		w := wins[id]
+		if !w.parsed.hasVar {
+			return w.parsed.colVal, w.parsed.colCurrent, w.parsed.colOK
+		}
+		return ParseColor(resolveVars(w.val, st.Vars, 0))
 	}
 
-	if v, ok := valOf("font-size"); ok {
-		st.FontSize = resolveFontSize(v, parent.FontSize)
+	if has(propFontSize) {
+		st.FontSize = resolveFontSize(strVal(propFontSize), parent.FontSize)
 		if st.FontSize < 0 {
 			st.FontSize = 0
 		}
 	}
-	if v, ok := valOf("font-weight"); ok {
-		st.FontWeight = resolveWeight(v, parent.FontWeight)
+	if has(propFontWeight) {
+		st.FontWeight = resolveWeight(strVal(propFontWeight), parent.FontWeight)
 	}
-	if v, ok := valOf("font-style"); ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "italic", "oblique":
-			st.FontStyle = "italic"
-		default:
-			st.FontStyle = "normal"
+	if has(propFontStyle) {
+		w := wins[propFontStyle]
+		if !w.parsed.hasVar && w.parsed.strVal != "" {
+			st.FontStyle = w.parsed.strVal
+		} else {
+			switch strings.ToLower(strings.TrimSpace(strVal(propFontStyle))) {
+			case "italic", "oblique":
+				st.FontStyle = "italic"
+			default:
+				st.FontStyle = "normal"
+			}
 		}
 	}
-	if v, ok := valOf("font-family"); ok {
-		st.FontFamily = firstFamily(v)
+	if has(propFontFamily) {
+		w := wins[propFontFamily]
+		if !w.parsed.hasVar && w.parsed.strVal != "" {
+			st.FontFamily = w.parsed.strVal
+		} else {
+			st.FontFamily = firstFamily(strVal(propFontFamily))
+		}
 	}
-	if v, ok := valOf("color"); ok {
-		if c, current, ok := ParseColor(v); ok && !current {
+	if has(propColor) {
+		if c, current, ok := colVal(propColor); ok && !current {
 			st.Color = c
 		}
 	}
-	if v, ok := valOf("background-color"); ok {
-		if c, current, ok := ParseColor(v); ok {
+	if has(propBackgroundColor) {
+		if c, current, ok := colVal(propBackgroundColor); ok {
 			if current {
 				c = st.Color
 			}
@@ -351,8 +489,11 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.HasBG = c.A > 0
 		}
 	}
-	if v, ok := valOf("opacity"); ok {
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+	if has(propOpacity) {
+		w := wins[propOpacity]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.Opacity = w.parsed.numVal
+		} else if f, err := strconv.ParseFloat(strings.TrimSpace(strVal(propOpacity)), 64); err == nil {
 			if f < 0 {
 				f = 0
 			} else if f > 1 {
@@ -361,96 +502,110 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.Opacity = f
 		}
 	}
-	if v, ok := valOf("display"); ok {
-		switch d := strings.ToLower(strings.TrimSpace(v)); d {
-		case "block", "inline", "inline-block", "none", "flex", "inline-flex", "grid", "inline-grid", "table", "table-row", "table-cell", "list-item":
-			st.Display = d
-		case "-webkit-box":
-			st.Display = "block"
-		case "-webkit-flex":
-			st.Display = "flex"
-		case "-webkit-inline-flex":
-			st.Display = "inline-flex"
-		default:
-			st.Display = "inline"
+	if has(propDisplay) {
+		w := wins[propDisplay]
+		if !w.parsed.hasVar && w.parsed.strVal != "" {
+			st.Display = w.parsed.strVal
+		} else {
+			st.Display = normalizeDisplay(strVal(propDisplay))
 		}
 	}
-	if v, ok := valOf("box-sizing"); ok {
-		if strings.EqualFold(strings.TrimSpace(v), "border-box") {
+	if has(propBoxSizing) {
+		w := wins[propBoxSizing]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal == "border-box" {
+				st.BoxSizing = "border-box"
+			}
+		} else if strings.EqualFold(strings.TrimSpace(strVal(propBoxSizing)), "border-box") {
 			st.BoxSizing = "border-box"
 		}
 	}
-	if v, ok := valOf("position"); ok {
-		switch p := strings.ToLower(strings.TrimSpace(v)); p {
-		case "static", "relative", "absolute", "fixed", "sticky":
-			st.Position = p
+	if has(propPosition) {
+		w := wins[propPosition]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.Position = w.parsed.strVal
+			}
+		} else {
+			switch p := strings.ToLower(strings.TrimSpace(strVal(propPosition))); p {
+			case "static", "relative", "absolute", "fixed", "sticky":
+				st.Position = p
+			}
 		}
 	}
-	if v, ok := valOf("top"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propTop) {
+		if l, ok := lenVal(propTop); ok {
 			st.Top = l
 		}
 	}
-	if v, ok := valOf("right"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propRight) {
+		if l, ok := lenVal(propRight); ok {
 			st.Right = l
 		}
 	}
-	if v, ok := valOf("bottom"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propBottom) {
+		if l, ok := lenVal(propBottom); ok {
 			st.Bottom = l
 		}
 	}
-	if v, ok := valOf("left"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propLeft) {
+		if l, ok := lenVal(propLeft); ok {
 			st.Left = l
 		}
 	}
-	if v, ok := valOf("flex-direction"); ok {
-		switch d := strings.ToLower(strings.TrimSpace(v)); d {
-		case "row", "column", "row-reverse", "column-reverse":
-			st.FlexDirection = d
+	if has(propFlexDirection) {
+		w := wins[propFlexDirection]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.FlexDirection = w.parsed.strVal
+			}
+		} else {
+			switch d := strings.ToLower(strings.TrimSpace(strVal(propFlexDirection))); d {
+			case "row", "column", "row-reverse", "column-reverse":
+				st.FlexDirection = d
+			}
 		}
 	}
-	if v, ok := valOf("justify-content"); ok {
-		switch d := strings.ToLower(strings.TrimSpace(v)); d {
-		case "flex-start", "start":
-			st.JustifyContent = "flex-start"
-		case "center":
-			st.JustifyContent = "center"
-		case "flex-end", "end":
-			st.JustifyContent = "flex-end"
-		case "space-between":
-			st.JustifyContent = "space-between"
-		case "space-around", "space-evenly":
-			st.JustifyContent = "space-around"
+	if has(propJustifyContent) {
+		w := wins[propJustifyContent]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.JustifyContent = w.parsed.strVal
+			}
+		} else if j := normalizeJustify(strVal(propJustifyContent)); j != "" {
+			st.JustifyContent = j
 		}
 	}
-	if v, ok := valOf("align-items"); ok {
-		switch d := strings.ToLower(strings.TrimSpace(v)); d {
-		case "stretch", "flex-start", "center", "flex-end":
-			st.AlignItems = d
-		case "start":
-			st.AlignItems = "flex-start"
-		case "end":
-			st.AlignItems = "flex-end"
+	if has(propAlignItems) {
+		w := wins[propAlignItems]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.AlignItems = w.parsed.strVal
+			}
+		} else if a := normalizeAlign(strVal(propAlignItems)); a != "" {
+			st.AlignItems = a
 		}
 	}
-	if v, ok := valOf("flex-grow"); ok {
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f >= 0 {
+	if has(propFlexGrow) {
+		w := wins[propFlexGrow]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.FlexGrow = w.parsed.numVal
+		} else if f, err := strconv.ParseFloat(strings.TrimSpace(strVal(propFlexGrow)), 64); err == nil && f >= 0 {
 			st.FlexGrow = f
 		}
 	}
-	if v, ok := valOf("flex"); ok {
-		fields := strings.Fields(v)
-		if len(fields) > 0 {
+	if has(propFlex) {
+		w := wins[propFlex]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.FlexGrow = w.parsed.numVal
+		} else if fields := strings.Fields(strVal(propFlex)); len(fields) > 0 {
 			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
 				st.FlexGrow = f
 			}
 		}
 	}
-	if v, ok := valOf("gap"); ok {
-		fields := strings.Fields(v)
+	if has(propGap) {
+		fields := strings.Fields(strVal(propGap))
 		if len(fields) > 0 {
 			if l, ok := parseLen(fields[0]); ok {
 				if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
@@ -468,137 +623,183 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			}
 		}
 	}
-	if v, ok := valOf("row-gap"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propRowGap) {
+		if l, ok := parseLen(strVal(propRowGap)); ok {
 			if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
 				st.RowGap = px
 			}
 		}
 	}
-	if v, ok := valOf("column-gap"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propColumnGap) {
+		if l, ok := parseLen(strVal(propColumnGap)); ok {
 			if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
 				st.ColGap = px
 			}
 		}
 	}
-	if v, ok := valOf("grid-template-columns"); ok {
-		st.GridTemplateCols = strings.TrimSpace(v)
+	if has(propGridTemplateCols) {
+		w := wins[propGridTemplateCols]
+		if !w.parsed.hasVar {
+			st.GridTemplateCols = w.parsed.strVal
+		} else {
+			st.GridTemplateCols = strings.TrimSpace(strVal(propGridTemplateCols))
+		}
 	}
-	if v, ok := valOf("border-radius"); ok {
-		fields := strings.Fields(v)
-		if len(fields) > 0 {
+	if has(propBorderRadius) {
+		w := wins[propBorderRadius]
+		if !w.parsed.hasVar {
+			if w.parsed.lenOK {
+				st.BorderRadius = w.parsed.lenVal
+			}
+		} else if fields := strings.Fields(strVal(propBorderRadius)); len(fields) > 0 {
 			if l, ok := parseLen(fields[0]); ok {
 				st.BorderRadius = l
 			}
 		}
 	}
-	if v, ok := valOf("overflow"); ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "hidden", "clip", "scroll", "auto":
-			st.Overflow = "hidden"
-		default:
-			st.Overflow = "visible"
+	if has(propOverflow) {
+		w := wins[propOverflow]
+		if !w.parsed.hasVar && w.parsed.strVal != "" {
+			st.Overflow = w.parsed.strVal
+		} else {
+			switch strings.ToLower(strings.TrimSpace(strVal(propOverflow))) {
+			case "hidden", "clip", "scroll", "auto":
+				st.Overflow = "hidden"
+			default:
+				st.Overflow = "visible"
+			}
 		}
 	}
-	if v, ok := valOf("aspect-ratio"); ok {
-		if r, ok := parseAspectRatio(v); ok {
+	if has(propAspectRatio) {
+		w := wins[propAspectRatio]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.AspectRatio = w.parsed.numVal
+		} else if r, ok := parseAspectRatio(strVal(propAspectRatio)); ok {
 			st.AspectRatio = r
 		}
 	}
-	if v, ok := valOf("object-fit"); ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "cover", "contain", "fill":
-			st.ObjectFit = strings.ToLower(strings.TrimSpace(v))
+	if has(propObjectFit) {
+		w := wins[propObjectFit]
+		if !w.parsed.hasVar {
+			if w.parsed.strVal != "" {
+				st.ObjectFit = w.parsed.strVal
+			}
+		} else {
+			switch f := strings.ToLower(strings.TrimSpace(strVal(propObjectFit))); f {
+			case "cover", "contain", "fill":
+				st.ObjectFit = f
+			}
 		}
 	}
-	if v, ok := valOf("background-image"); ok {
-		if g := parseRadialGradient(v); g != nil {
-			st.RadialGrad = g
+	if has(propBackgroundImage) {
+		w := wins[propBackgroundImage]
+		if !w.parsed.hasVar {
+			st.RadialGrad = w.parsed.grad
+		} else {
+			st.RadialGrad = parseRadialGradient(strVal(propBackgroundImage))
 		}
 	}
-	if v, ok := valOf("text-align"); ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "right", "end":
-			st.TextAlign = "right"
-		case "center":
-			st.TextAlign = "center"
-		default:
-			st.TextAlign = "left"
+	if has(propTextAlign) {
+		w := wins[propTextAlign]
+		if !w.parsed.hasVar && w.parsed.strVal != "" {
+			st.TextAlign = w.parsed.strVal
+		} else {
+			switch strings.ToLower(strings.TrimSpace(strVal(propTextAlign))) {
+			case "right", "end":
+				st.TextAlign = "right"
+			case "center":
+				st.TextAlign = "center"
+			default:
+				st.TextAlign = "left"
+			}
 		}
 	}
-	if v, ok := valOf("white-space"); ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "pre", "pre-wrap":
-			st.WhiteSpace = "pre"
-		case "nowrap":
-			st.WhiteSpace = "nowrap"
-		default:
-			st.WhiteSpace = "normal"
+	if has(propWhiteSpace) {
+		w := wins[propWhiteSpace]
+		if !w.parsed.hasVar && w.parsed.strVal != "" {
+			st.WhiteSpace = w.parsed.strVal
+		} else {
+			switch strings.ToLower(strings.TrimSpace(strVal(propWhiteSpace))) {
+			case "pre", "pre-wrap":
+				st.WhiteSpace = "pre"
+			case "nowrap":
+				st.WhiteSpace = "nowrap"
+			default:
+				st.WhiteSpace = "normal"
+			}
 		}
 	}
-	if v, ok := valOf("line-height"); ok {
-		st.LineHeight = parseLineHeight(v, st.FontSize)
+	if has(propLineHeight) {
+		st.LineHeight = parseLineHeight(strVal(propLineHeight), st.FontSize)
 	}
-	if v, ok := valOf("width"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propWidth) {
+		if l, ok := lenVal(propWidth); ok {
 			st.Width = l
 		}
 	}
-	if v, ok := valOf("height"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propHeight) {
+		if l, ok := lenVal(propHeight); ok {
 			st.Height = l
 		}
 	}
-	if v, ok := valOf("min-width"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propMinWidth) {
+		if l, ok := lenVal(propMinWidth); ok {
 			st.MinWidth = l
 		}
 	}
-	if v, ok := valOf("max-width"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propMaxWidth) {
+		if l, ok := lenVal(propMaxWidth); ok {
 			st.MaxWidth = l
 		}
 	}
-	if v, ok := valOf("min-height"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propMinHeight) {
+		if l, ok := lenVal(propMinHeight); ok {
 			st.MinHeight = l
 		}
 	}
-	if v, ok := valOf("max-height"); ok {
-		if l, ok := parseLen(v); ok {
+	if has(propMaxHeight) {
+		if l, ok := lenVal(propMaxHeight); ok {
 			st.MaxHeight = l
 		}
 	}
-	for i, name := range [4]string{"margin-top", "margin-right", "margin-bottom", "margin-left"} {
-		if v, ok := valOf(name); ok {
-			if l, ok := parseLen(v); ok {
+	marginProps := [4]propID{propMarginTop, propMarginRight, propMarginBottom, propMarginLeft}
+	for i, pid := range marginProps {
+		if has(pid) {
+			if l, ok := lenVal(pid); ok {
 				st.Margin[i] = l
 			}
 		}
 	}
-	for i, name := range [4]string{"padding-top", "padding-right", "padding-bottom", "padding-left"} {
-		if v, ok := valOf(name); ok {
-			if l, ok := parseLen(v); ok {
+	padProps := [4]propID{propPaddingTop, propPaddingRight, propPaddingBottom, propPaddingLeft}
+	for i, pid := range padProps {
+		if has(pid) {
+			if l, ok := lenVal(pid); ok {
 				st.Padding[i] = l
 			}
 		}
 	}
-	for i, name := range [4]string{"border-top-width", "border-right-width", "border-bottom-width", "border-left-width"} {
-		if v, ok := valOf(name); ok {
-			st.BorderWidth[i] = parseBorderWidth(v, st.FontSize)
+	bwProps := [4]propID{propBorderTopWidth, propBorderRightWidth, propBorderBottomWidth, propBorderLeftWidth}
+	for i, pid := range bwProps {
+		if has(pid) {
+			w := wins[pid]
+			if !w.parsed.hasVar && w.parsed.numOK {
+				st.BorderWidth[i] = w.parsed.numVal
+			} else {
+				st.BorderWidth[i] = parseBorderWidth(strVal(pid), st.FontSize)
+			}
 		}
 	}
 	st.BorderColor = st.Color
-	if v, ok := valOf("border-color"); ok {
-		if c, current, ok := ParseColor(v); ok && !current {
+	if has(propBorderColor) {
+		if c, current, ok := colVal(propBorderColor); ok && !current {
 			st.BorderColor = c
 		}
 	}
 	st.BorderColors = [4]color.NRGBA{st.BorderColor, st.BorderColor, st.BorderColor, st.BorderColor}
-	for i, name := range [4]string{"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"} {
-		if v, ok := valOf(name); ok {
-			if c, current, ok := ParseColor(v); ok {
+	bcProps := [4]propID{propBorderTopColor, propBorderRightColor, propBorderBottomColor, propBorderLeftColor}
+	for i, pid := range bcProps {
+		if has(pid) {
+			if c, current, ok := colVal(pid); ok {
 				if current {
 					c = st.Color
 				}

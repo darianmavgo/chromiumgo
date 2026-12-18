@@ -107,11 +107,20 @@ func TestSessionInteractiveInput(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(`<!doctype html>
 		<body style="margin:0">
-			<input id="q" placeholder="Search..." style="width:200px;height:30px;padding:4px">
+			<form id="f"><input id="q" placeholder="Search..." style="width:200px;height:30px;padding:4px"></form>
 			<div id="out">empty</div>
+			<div id="ev"></div>
 			<script>
-				document.getElementById("q").addEventListener("input", function(e) {
+				const q = document.getElementById("q");
+				const ev = document.getElementById("ev");
+				q.addEventListener("focus", () => { ev.textContent += "F"; });
+				q.addEventListener("blur", () => { ev.textContent += "B"; });
+				q.addEventListener("input", function(e) {
 					document.getElementById("out").textContent = "typed:" + e.target.value;
+				});
+				document.getElementById("f").addEventListener("submit", function(e) {
+					e.preventDefault();
+					ev.textContent += "S";
 				});
 			</script>
 		</body>`))
@@ -123,7 +132,7 @@ func TestSessionInteractiveInput(t *testing.T) {
 	tab := s.NewTab(srv.URL, true)
 	settleSession(t, s)
 
-	// Click inside #q to focus it, then type "Go!" and Backspace once -> "Go".
+	// Click inside #q to focus it, type "Go!", Backspace -> "Go", press Enter (submits form), then Escape (blur).
 	s.Click(40, 15, 1, false)
 	if tab.Focused == nil || tab.Focused.Get("id") != "q" {
 		t.Fatalf("expected #q focused, got %+v", tab.Focused)
@@ -132,12 +141,20 @@ func TestSessionInteractiveInput(t *testing.T) {
 	s.KeyPress(Key{Rune: 'o'})
 	s.KeyPress(Key{Rune: '!'})
 	s.KeyPress(Key{Name: "Backspace"})
+	s.KeyPress(Key{Name: "Enter"})
+	s.KeyPress(Key{Name: "Escape"})
 
-	if got := tab.Focused.Get("value"); got != "Go" {
+	if got := tab.Focused; got != nil {
+		t.Fatalf("expected blur after Escape, still focused %+v", got)
+	}
+	if got := tab.Page.Doc.ByID("q").Get("value"); got != "Go" {
 		t.Fatalf("input value = %q, want %q", got, "Go")
 	}
 	if out := tab.Page.Doc.ByID("out").TextContent(); out != "typed:Go" {
 		t.Fatalf("JS input listener output = %q, want %q", out, "typed:Go")
+	}
+	if ev := tab.Page.Doc.ByID("ev").TextContent(); ev != "FSB" {
+		t.Fatalf("lifecycle events = %q, want %q (Focus, Submit, Blur)", ev, "FSB")
 	}
 	// Verify PageFrame reuses backing framebuffer across calls.
 	f1 := s.PageFrame()

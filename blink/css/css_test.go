@@ -188,3 +188,56 @@ func TestModernCSSFeatures(t *testing.T) {
 	}
 }
 
+func TestStyleSharingAndPositionalSafety(t *testing.T) {
+	// Identical siblings without positional rules should share the exact *Style pointer.
+	doc, err := dom.ParseString(`
+		<style>.row { color: #112233; } .row .tag { font-weight: 700; }</style>
+		<body>
+			<div class="row"><span class="tag">a</span></div>
+			<div class="row"><span class="tag">b</span></div>
+		</body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := Parse(UserAgent, OriginUA, &order)
+	rules = append(rules, Parse(doc.First("style").TextContent(), OriginAuthor, &order)...)
+	styles := Apply(doc, rules)
+	body := doc.First("body")
+	var rows []*dom.Node
+	for _, c := range body.Children {
+		if c.Type == dom.TypeElement && c.Tag == "div" {
+			rows = append(rows, c)
+		}
+	}
+	if len(rows) != 2 || styles[rows[0]] != styles[rows[1]] {
+		t.Fatalf("expected identical siblings to share Style pointer")
+	}
+	if styles[rows[0].First("span")] != styles[rows[1].First("span")] {
+		t.Fatalf("expected identical child spans under shared parents to share Style pointer")
+	}
+
+	// Positional selector (:first-child) must disable sharing and distinguish siblings.
+	doc2, err := dom.ParseString(`
+		<style>.row { color: #111111; } .row:first-child { color: #ff0000; }</style>
+		<body><div class="row">1</div><div class="row">2</div></body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order2 := 0
+	rules2 := Parse(UserAgent, OriginUA, &order2)
+	rules2 = append(rules2, Parse(doc2.First("style").TextContent(), OriginAuthor, &order2)...)
+	styles2 := Apply(doc2, rules2)
+	body2 := doc2.First("body")
+	var rows2 []*dom.Node
+	for _, c := range body2.Children {
+		if c.Type == dom.TypeElement && c.Tag == "div" {
+			rows2 = append(rows2, c)
+		}
+	}
+	if styles2[rows2[0]].Color.R != 255 || styles2[rows2[1]].Color.R != 0x11 {
+		t.Fatalf("positional selector broke under sharing: row0=%+v row1=%+v", styles2[rows2[0]].Color, styles2[rows2[1]].Color)
+	}
+}
+
+

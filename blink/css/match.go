@@ -78,9 +78,12 @@ func matchCompound(c Compound, n *dom.Node) bool {
 		return false
 	}
 	if len(c.Classes) > 0 {
-		have := n.Classes()
+		clsAttr := n.Get("class")
+		if clsAttr == "" {
+			return false
+		}
 		for _, cl := range c.Classes {
-			if !contains(have, cl) {
+			if !dom.HasClassWord(clsAttr, cl) {
 				return false
 			}
 		}

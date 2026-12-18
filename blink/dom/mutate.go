@@ -77,11 +77,17 @@ func (n *Node) Sibling(delta int) *Node {
 
 // HasAttr reports whether the attribute is present.
 func (n *Node) HasAttr(key string) bool {
-	if n == nil {
+	if n == nil || n.Attr == nil {
 		return false
 	}
-	_, ok := n.Attr[strings.ToLower(key)]
-	return ok
+	if _, ok := n.Attr[key]; ok {
+		return true
+	}
+	if hasUpperASCII(key) {
+		_, ok := n.Attr[strings.ToLower(key)]
+		return ok
+	}
+	return false
 }
 
 // SetAttr sets an attribute, keeping first-set order for AttrNames.

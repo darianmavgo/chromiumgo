@@ -16,6 +16,8 @@ type Decl struct {
 	Value     string
 	Important bool
 	Order     int
+
+	parsed declParsed
 }
 
 // Rule is one selector plus its longhands.
@@ -315,7 +317,13 @@ func boxSides(val string) []string {
 
 func emit(prop, val string, imp bool, order *int, out *[]Decl) {
 	*order++
-	*out = append(*out, Decl{Prop: prop, Value: val, Important: imp, Order: *order})
+	*out = append(*out, Decl{
+		Prop:      prop,
+		Value:     val,
+		Important: imp,
+		Order:     *order,
+		parsed:    preparseDecl(prop, val),
+	})
 }
 
 func tokenize(s string) []string {

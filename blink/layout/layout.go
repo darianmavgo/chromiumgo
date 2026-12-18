@@ -81,14 +81,20 @@ func Layout(doc *dom.Node, styles map[*dom.Node]*css.Style, replaced map[*dom.No
 			el = h
 		}
 	}
-	e := &engine{styles: styles, replaced: replaced, fonts: fonts}
+	e := &engine{styles: styles, replaced: replaced, fonts: fonts, intrCache: map[intrKey]float64{}}
 	return e.layoutBlock(el, 0, 0, viewport, -1)
 }
 
+type intrKey struct {
+	node *dom.Node
+	cbW  int64 // rounded to 0.25px to avoid float noise
+}
+
 type engine struct {
-	styles   map[*dom.Node]*css.Style
-	replaced map[*dom.Node]image.Image
-	fonts    *skia.Fonts
+	styles    map[*dom.Node]*css.Style
+	replaced  map[*dom.Node]image.Image
+	fonts     *skia.Fonts
+	intrCache map[intrKey]float64
 }
 
 func (e *engine) style(n *dom.Node) *css.Style {
@@ -721,6 +727,16 @@ func (e *engine) intrinsicBorderBoxWidth(n *dom.Node, cbW float64) float64 {
 	if n == nil || n.Type != dom.TypeElement {
 		return 0
 	}
+	key := intrKey{node: n, cbW: int64(math.Round(cbW * 4))}
+	if v, ok := e.intrCache[key]; ok {
+		return v
+	}
+	v := e.intrinsicBorderBoxWidthUncached(n, cbW)
+	e.intrCache[key] = v
+	return v
+}
+
+func (e *engine) intrinsicBorderBoxWidthUncached(n *dom.Node, cbW float64) float64 {
 	st := e.style(n)
 	if st.Display == "none" {
 		return 0
@@ -1540,46 +1556,58 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 }
 
 func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
+	if text == "" {
+		return
+	}
 	face := e.fonts.Face(st.FontFamily, st.FontSize, st.FontWeight, st.FontStyle == "italic")
 	if st.WhiteSpace == "pre" {
-		parts := strings.Split(text, "\n")
-		for i, line := range parts {
-			if i > 0 {
-				*out = append(*out, atom{kind: atomBreak, st: st})
+		start := 0
+		for i := 0; i <= len(text); i++ {
+			if i == len(text) || text[i] == '\n' {
+				if start > 0 {
+					*out = append(*out, atom{kind: atomBreak, st: st})
+				}
+				if i > start {
+					line := text[start:i]
+					*out = append(*out, atom{kind: atomWord, text: line, st: st, face: face, advance: face.Measure(line)})
+				}
+				start = i + 1
 			}
-			if line == "" {
-				continue
-			}
-			*out = append(*out, atom{kind: atomWord, text: line, st: st, face: face, advance: face.Measure(line)})
 		}
 		return
 	}
-	var word strings.Builder
-	flush := func() {
-		if word.Len() == 0 {
-			return
+	sp := -1.0
+	emitSpace := func() {
+		if sp < 0 {
+			sp = face.Measure(" ")
 		}
-		s := word.String()
-		*out = append(*out, atom{kind: atomWord, text: s, st: st, face: face, advance: face.Measure(s)})
-		word.Reset()
+		*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: sp})
 	}
+	wordStart := -1
 	inSpace := false
-	for _, r := range text {
+	for i, r := range text {
 		if unicode.IsSpace(r) {
-			flush()
+			if wordStart >= 0 {
+				w := text[wordStart:i]
+				*out = append(*out, atom{kind: atomWord, text: w, st: st, face: face, advance: face.Measure(w)})
+				wordStart = -1
+			}
 			inSpace = true
 			continue
 		}
 		if inSpace {
-			sp := face.Measure(" ")
-			*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: sp})
+			emitSpace()
 			inSpace = false
 		}
-		word.WriteRune(r)
+		if wordStart < 0 {
+			wordStart = i
+		}
 	}
-	flush()
+	if wordStart >= 0 {
+		w := text[wordStart:]
+		*out = append(*out, atom{kind: atomWord, text: w, st: st, face: face, advance: face.Measure(w)})
+	}
 	if inSpace {
-		sp := face.Measure(" ")
-		*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: sp})
+		emitSpace()
 	}
 }

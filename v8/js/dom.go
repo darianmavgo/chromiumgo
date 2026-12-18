@@ -34,6 +34,11 @@ type DOM struct {
 	nodes    []*dom.Node // id → node; id 0 is null
 	ids      map[*dom.Node]int
 	selCache map[string][]css.Selector
+
+	idxValid bool
+	byID     map[string][]*dom.Node
+	byClass  map[string][]*dom.Node
+	byTag    map[string][]*dom.Node
 }
 
 // BindDOM exposes doc to scripts as the global document.
@@ -41,6 +46,95 @@ func BindDOM(r *Runtime, doc *dom.Node, host Host) *DOM {
 	d := &DOM{r: r, host: host, doc: doc, nodes: []*dom.Node{nil}, ids: map[*dom.Node]int{}, selCache: map[string][]css.Selector{}}
 	r.Register("__dom", d.call)
 	return d
+}
+
+func (d *DOM) invalidateIdx() {
+	d.idxValid = false
+}
+
+func (d *DOM) ensureIdx() {
+	if d.idxValid {
+		return
+	}
+	if d.byID == nil {
+		d.byID = map[string][]*dom.Node{}
+		d.byClass = map[string][]*dom.Node{}
+		d.byTag = map[string][]*dom.Node{}
+	} else {
+		clear(d.byID)
+		clear(d.byClass)
+		clear(d.byTag)
+	}
+	walkElements(d.doc, func(e *dom.Node) bool {
+		if e.Tag != "" {
+			d.byTag[e.Tag] = append(d.byTag[e.Tag], e)
+		}
+		if id := e.Get("id"); id != "" {
+			d.byID[id] = append(d.byID[id], e)
+		}
+		if cls := e.Get("class"); cls != "" {
+			i := 0
+			for i < len(cls) {
+				for i < len(cls) && (cls[i] == ' ' || cls[i] == '\t' || cls[i] == '\n' || cls[i] == '\r' || cls[i] == '\f') {
+					i++
+				}
+				start := i
+				for i < len(cls) && !(cls[i] == ' ' || cls[i] == '\t' || cls[i] == '\n' || cls[i] == '\r' || cls[i] == '\f') {
+					i++
+				}
+				if i > start {
+					w := cls[start:i]
+					d.byClass[w] = append(d.byClass[w], e)
+				}
+			}
+		}
+		return true
+	})
+	d.idxValid = true
+}
+
+func (d *DOM) inDoc(n *dom.Node) bool {
+	if n == d.doc {
+		return true
+	}
+	for p := n; p != nil; p = p.Parent {
+		if p == d.doc {
+			return true
+		}
+	}
+	return false
+}
+
+func isDescendant(e, root *dom.Node) bool {
+	for p := e.Parent; p != nil; p = p.Parent {
+		if p == root {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *DOM) selectorCandidates(sel css.Selector) ([]*dom.Node, bool) {
+	if len(sel.Parts) == 0 {
+		return nil, false
+	}
+	last := sel.Parts[len(sel.Parts)-1]
+	if last.ID != "" {
+		return d.byID[last.ID], true
+	}
+	if len(last.Classes) > 0 {
+		best := d.byClass[last.Classes[0]]
+		for _, cl := range last.Classes[1:] {
+			if cand := d.byClass[cl]; len(cand) < len(best) {
+				best = cand
+			}
+		}
+		return best, true
+	}
+	if last.Tag != "" && last.Tag != "*" {
+		return d.byTag[last.Tag], true
+	}
+	return nil, false
 }
 
 // ID returns the script id of n (0 for nil), assigning one if needed.
@@ -157,6 +251,7 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if s := toStr(arg(1)); s != "" {
 			n.InsertBefore(&dom.Node{Type: dom.TypeText, Text: s, Owner: n.Document()}, nil)
 		}
+		d.invalidateIdx()
 		d.host.Changed()
 		return nil, nil
 	case "data":
@@ -174,11 +269,19 @@ func (d *DOM) call(a []any) (res any, err error) {
 	case "hasAttr":
 		return n.HasAttr(attrKey(n, toStr(arg(1)))), nil
 	case "setAttr":
-		n.SetAttr(attrKey(n, toStr(arg(1))), toStr(arg(2)))
+		k := attrKey(n, toStr(arg(1)))
+		n.SetAttr(k, toStr(arg(2)))
+		if k == "id" || k == "class" {
+			d.invalidateIdx()
+		}
 		d.host.Changed()
 		return nil, nil
 	case "removeAttr":
-		n.RemoveAttr(attrKey(n, toStr(arg(1))))
+		k := attrKey(n, toStr(arg(1)))
+		n.RemoveAttr(k)
+		if k == "id" || k == "class" {
+			d.invalidateIdx()
+		}
 		d.host.Changed()
 		return nil, nil
 	case "attrs": // [name, value, name, value, ...]
@@ -204,17 +307,20 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if err := n.InsertBefore(node(1), node(2)); err != nil {
 			return nil, asDOMError(err)
 		}
+		d.invalidateIdx()
 		d.host.Changed()
 		return nil, nil
 	case "replace": // parent, new, old
 		if err := n.ReplaceChild(node(1), node(2)); err != nil {
 			return nil, asDOMError(err)
 		}
+		d.invalidateIdx()
 		d.host.Changed()
 		return nil, nil
 	case "remove":
 		if n.Parent != nil {
 			n.Remove()
+			d.invalidateIdx()
 			d.host.Changed()
 		}
 		return nil, nil
@@ -239,6 +345,7 @@ func (d *DOM) call(a []any) (res any, err error) {
 			target = n.Content
 		}
 		target.ReplaceChildren(frag)
+		d.invalidateIdx()
 		d.host.Changed()
 		return nil, nil
 	case "parseFragment": // context, html → fragment id
@@ -281,6 +388,18 @@ func (d *DOM) call(a []any) (res any, err error) {
 			}
 			return 0, nil
 		case "qs":
+			if len(sels) == 1 && d.inDoc(n) {
+				d.ensureIdx()
+				if cand, ok := d.selectorCandidates(sels[0]); ok {
+					isRootDoc := n == d.doc
+					for _, e := range cand {
+						if (isRootDoc || isDescendant(e, n)) && css.Match(sels[0], e) {
+							return d.ID(e), nil
+						}
+					}
+					return 0, nil
+				}
+			}
 			var hit *dom.Node
 			walkElements(n, func(e *dom.Node) bool {
 				if css.MatchAny(sels, e) {
@@ -291,6 +410,19 @@ func (d *DOM) call(a []any) (res any, err error) {
 			})
 			return d.ID(hit), nil
 		default:
+			if len(sels) == 1 && d.inDoc(n) {
+				d.ensureIdx()
+				if cand, ok := d.selectorCandidates(sels[0]); ok {
+					isRootDoc := n == d.doc
+					out := make([]*dom.Node, 0, len(cand))
+					for _, e := range cand {
+						if (isRootDoc || isDescendant(e, n)) && css.Match(sels[0], e) {
+							out = append(out, e)
+						}
+					}
+					return d.idList(out), nil
+				}
+			}
 			var out []*dom.Node
 			walkElements(n, func(e *dom.Node) bool {
 				if css.MatchAny(sels, e) {
@@ -302,6 +434,20 @@ func (d *DOM) call(a []any) (res any, err error) {
 		}
 	case "byTag":
 		tag := strings.ToLower(toStr(arg(1)))
+		if tag != "*" && d.inDoc(n) {
+			d.ensureIdx()
+			cand := d.byTag[tag]
+			if n == d.doc {
+				return d.idList(cand), nil
+			}
+			var out []*dom.Node
+			for _, e := range cand {
+				if isDescendant(e, n) {
+					out = append(out, e)
+				}
+			}
+			return d.idList(out), nil
+		}
 		var out []*dom.Node
 		walkElements(n, func(e *dom.Node) bool {
 			if tag == "*" || e.Tag == tag {
@@ -312,9 +458,29 @@ func (d *DOM) call(a []any) (res any, err error) {
 		return d.idList(out), nil
 	case "byClass":
 		want := strings.Fields(toStr(arg(1)))
+		if len(want) == 0 {
+			return []any{}, nil
+		}
+		if d.inDoc(n) {
+			d.ensureIdx()
+			best := d.byClass[want[0]]
+			for _, w := range want[1:] {
+				if c := d.byClass[w]; len(c) < len(best) {
+					best = c
+				}
+			}
+			isRootDoc := n == d.doc
+			var out []*dom.Node
+			for _, e := range best {
+				if (isRootDoc || isDescendant(e, n)) && hasClasses(e, want) {
+					out = append(out, e)
+				}
+			}
+			return d.idList(out), nil
+		}
 		var out []*dom.Node
 		walkElements(n, func(e *dom.Node) bool {
-			if len(want) > 0 && hasClasses(e, want) {
+			if hasClasses(e, want) {
 				out = append(out, e)
 			}
 			return true
@@ -322,6 +488,15 @@ func (d *DOM) call(a []any) (res any, err error) {
 		return d.idList(out), nil
 	case "byId":
 		id := toStr(arg(1))
+		if d.inDoc(n) {
+			d.ensureIdx()
+			for _, e := range d.byID[id] {
+				if n == d.doc || isDescendant(e, n) {
+					return d.ID(e), nil
+				}
+			}
+			return 0, nil
+		}
 		var hit *dom.Node
 		walkElements(n, func(e *dom.Node) bool {
 			if e.Get("id") == id && e.HasAttr("id") {
@@ -373,16 +548,12 @@ func nsShort(uri string) string {
 }
 
 func hasClasses(e *dom.Node, want []string) bool {
-	have := e.Classes()
+	cls := e.Get("class")
+	if cls == "" {
+		return false
+	}
 	for _, w := range want {
-		found := false
-		for _, h := range have {
-			if h == w {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !dom.HasClassWord(cls, w) {
 			return false
 		}
 	}

@@ -1,0 +1,323 @@
+package css
+
+import (
+	"image/color"
+	"strconv"
+	"strings"
+)
+
+// propID uniquely identifies a supported CSS longhand property so cascade
+// resolution uses a stack-allocated fixed array and uint64 bitmask instead of
+// per-element map[string]winner allocations.
+type propID uint8
+
+const (
+	propCustom propID = iota // --* custom properties or unknown
+	propFontSize
+	propFontWeight
+	propFontStyle
+	propFontFamily
+	propColor
+	propBackgroundColor
+	propBackgroundImage
+	propOpacity
+	propDisplay
+	propBoxSizing
+	propPosition
+	propTop
+	propRight
+	propBottom
+	propLeft
+	propFlexDirection
+	propFlexWrap
+	propJustifyContent
+	propAlignItems
+	propAlignSelf
+	propFlexGrow
+	propFlex
+	propGap
+	propRowGap
+	propColumnGap
+	propGridTemplateCols
+	propBorderRadius
+	propOverflow
+	propAspectRatio
+	propObjectFit
+	propTextAlign
+	propTextDecoration
+	propWhiteSpace
+	propLineHeight
+	propWidth
+	propHeight
+	propMinWidth
+	propMaxWidth
+	propMinHeight
+	propMaxHeight
+	propMarginTop
+	propMarginRight
+	propMarginBottom
+	propMarginLeft
+	propPaddingTop
+	propPaddingRight
+	propPaddingBottom
+	propPaddingLeft
+	propBorderTopWidth
+	propBorderRightWidth
+	propBorderBottomWidth
+	propBorderLeftWidth
+	propBorderColor
+	propBorderTopColor
+	propBorderRightColor
+	propBorderBottomColor
+	propBorderLeftColor
+	propCount // must remain <= 64 for uint64 bitmask
+)
+
+var propByName = map[string]propID{
+	"font-size":             propFontSize,
+	"font-weight":           propFontWeight,
+	"font-style":            propFontStyle,
+	"font-family":           propFontFamily,
+	"color":                 propColor,
+	"background-color":      propBackgroundColor,
+	"background-image":      propBackgroundImage,
+	"opacity":               propOpacity,
+	"display":               propDisplay,
+	"box-sizing":            propBoxSizing,
+	"position":              propPosition,
+	"top":                   propTop,
+	"right":                 propRight,
+	"bottom":                propBottom,
+	"left":                  propLeft,
+	"flex-direction":        propFlexDirection,
+	"flex-wrap":             propFlexWrap,
+	"justify-content":       propJustifyContent,
+	"align-items":           propAlignItems,
+	"align-self":            propAlignSelf,
+	"flex-grow":             propFlexGrow,
+	"flex":                  propFlex,
+	"gap":                   propGap,
+	"row-gap":               propRowGap,
+	"column-gap":            propColumnGap,
+	"grid-template-columns": propGridTemplateCols,
+	"border-radius":         propBorderRadius,
+	"overflow":              propOverflow,
+	"aspect-ratio":          propAspectRatio,
+	"object-fit":            propObjectFit,
+	"text-align":            propTextAlign,
+	"text-decoration":       propTextDecoration,
+	"white-space":           propWhiteSpace,
+	"line-height":           propLineHeight,
+	"width":                 propWidth,
+	"height":                propHeight,
+	"min-width":             propMinWidth,
+	"max-width":             propMaxWidth,
+	"min-height":            propMinHeight,
+	"max-height":            propMaxHeight,
+	"margin-top":            propMarginTop,
+	"margin-right":          propMarginRight,
+	"margin-bottom":         propMarginBottom,
+	"margin-left":           propMarginLeft,
+	"padding-top":           propPaddingTop,
+	"padding-right":         propPaddingRight,
+	"padding-bottom":        propPaddingBottom,
+	"padding-left":          propPaddingLeft,
+	"border-top-width":      propBorderTopWidth,
+	"border-right-width":    propBorderRightWidth,
+	"border-bottom-width":   propBorderBottomWidth,
+	"border-left-width":     propBorderLeftWidth,
+	"border-color":          propBorderColor,
+	"border-top-color":      propBorderTopColor,
+	"border-right-color":    propBorderRightColor,
+	"border-bottom-color":   propBorderBottomColor,
+	"border-left-color":     propBorderLeftColor,
+}
+
+type declParsed struct {
+	id         propID
+	hasVar     bool
+	lenVal     Length
+	lenOK      bool
+	colVal     color.NRGBA
+	colCurrent bool
+	colOK      bool
+	numVal     float64
+	numOK      bool
+	strVal     string
+	grad       *RadialGradient
+}
+
+func preparseDecl(prop, val string) declParsed {
+	id := propByName[prop]
+	dp := declParsed{
+		id:     id,
+		hasVar: strings.Contains(val, "var("),
+	}
+	if dp.hasVar || id == propCustom {
+		return dp
+	}
+	switch id {
+	case propTop, propRight, propBottom, propLeft,
+		propWidth, propHeight, propMinWidth, propMaxWidth, propMinHeight, propMaxHeight,
+		propMarginTop, propMarginRight, propMarginBottom, propMarginLeft,
+		propPaddingTop, propPaddingRight, propPaddingBottom, propPaddingLeft:
+		dp.lenVal, dp.lenOK = parseLen(val)
+	case propBorderRadius:
+		if fields := strings.Fields(val); len(fields) > 0 {
+			dp.lenVal, dp.lenOK = parseLen(fields[0])
+		}
+	case propColor, propBackgroundColor, propBorderColor,
+		propBorderTopColor, propBorderRightColor, propBorderBottomColor, propBorderLeftColor:
+		dp.colVal, dp.colCurrent, dp.colOK = ParseColor(val)
+	case propBackgroundImage:
+		dp.grad = parseRadialGradient(val)
+	case propOpacity:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
+			if f < 0 {
+				f = 0
+			} else if f > 1 {
+				f = 1
+			}
+			dp.numVal, dp.numOK = f, true
+		}
+	case propDisplay:
+		dp.strVal = normalizeDisplay(val)
+	case propBoxSizing:
+		if strings.EqualFold(strings.TrimSpace(val), "border-box") {
+			dp.strVal = "border-box"
+		}
+	case propPosition:
+		switch p := strings.ToLower(strings.TrimSpace(val)); p {
+		case "static", "relative", "absolute", "fixed", "sticky":
+			dp.strVal = p
+		}
+	case propFlexDirection:
+		switch d := strings.ToLower(strings.TrimSpace(val)); d {
+		case "row", "column", "row-reverse", "column-reverse":
+			dp.strVal = d
+		}
+	case propJustifyContent:
+		dp.strVal = normalizeJustify(val)
+	case propAlignItems:
+		dp.strVal = normalizeAlign(val)
+	case propFlexGrow:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && f >= 0 {
+			dp.numVal, dp.numOK = f, true
+		}
+	case propFlex:
+		if fields := strings.Fields(val); len(fields) > 0 {
+			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
+				dp.numVal, dp.numOK = f, true
+			}
+		}
+	case propGridTemplateCols:
+		dp.strVal = strings.TrimSpace(val)
+	case propOverflow:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "hidden", "clip", "scroll", "auto":
+			dp.strVal = "hidden"
+		default:
+			dp.strVal = "visible"
+		}
+	case propAspectRatio:
+		dp.numVal, dp.numOK = parseAspectRatio(val)
+	case propObjectFit:
+		switch f := strings.ToLower(strings.TrimSpace(val)); f {
+		case "cover", "contain", "fill":
+			dp.strVal = f
+		}
+	case propTextAlign:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "right", "end":
+			dp.strVal = "right"
+		case "center":
+			dp.strVal = "center"
+		default:
+			dp.strVal = "left"
+		}
+	case propWhiteSpace:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "pre", "pre-wrap":
+			dp.strVal = "pre"
+		case "nowrap":
+			dp.strVal = "nowrap"
+		default:
+			dp.strVal = "normal"
+		}
+	case propFontStyle:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "italic", "oblique":
+			dp.strVal = "italic"
+		default:
+			dp.strVal = "normal"
+		}
+	case propFontFamily:
+		dp.strVal = firstFamily(val)
+	case propBorderTopWidth, propBorderRightWidth, propBorderBottomWidth, propBorderLeftWidth:
+		// Pre-parse font-independent border widths (px, rem, keywords, 0).
+		low := strings.ToLower(strings.TrimSpace(val))
+		switch low {
+		case "thin":
+			dp.numVal, dp.numOK = 1, true
+		case "medium":
+			dp.numVal, dp.numOK = 3, true
+		case "thick":
+			dp.numVal, dp.numOK = 5, true
+		case "0":
+			dp.numVal, dp.numOK = 0, true
+		default:
+			if l, ok := parseLen(low); ok && l.Unit != UnitEm && l.Unit != UnitPercent {
+				if v, ok := Resolve(l, RootFontSize, -1); ok {
+					if v < 0 {
+						v = 0
+					}
+					dp.numVal, dp.numOK = v, true
+				}
+			}
+		}
+	}
+	return dp
+}
+
+func normalizeDisplay(v string) string {
+	switch d := strings.ToLower(strings.TrimSpace(v)); d {
+	case "block", "inline", "inline-block", "none", "flex", "inline-flex", "grid", "inline-grid", "table", "table-row", "table-cell", "list-item":
+		return d
+	case "-webkit-box":
+		return "block"
+	case "-webkit-flex":
+		return "flex"
+	case "-webkit-inline-flex":
+		return "inline-flex"
+	default:
+		return "inline"
+	}
+}
+
+func normalizeJustify(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "flex-start", "start":
+		return "flex-start"
+	case "center":
+		return "center"
+	case "flex-end", "end":
+		return "flex-end"
+	case "space-between":
+		return "space-between"
+	case "space-around", "space-evenly":
+		return "space-around"
+	}
+	return ""
+}
+
+func normalizeAlign(v string) string {
+	switch d := strings.ToLower(strings.TrimSpace(v)); d {
+	case "stretch", "flex-start", "center", "flex-end":
+		return d
+	case "start":
+		return "flex-start"
+	case "end":
+		return "flex-end"
+	}
+	return ""
+}
