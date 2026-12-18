@@ -29,13 +29,16 @@ type Options struct {
 // Service owns a multi-tab browser.Session on a single goroutine and serves it
 // to a native UI process over uilink.
 type Service struct {
-	session  *browser.Session
-	notices  chan uilink.Notice
-	ops      chan func()
-	frameDir string
-	ownDir   bool
-	frameSeq uint64
-	shutdown context.CancelFunc
+	session    *browser.Session
+	notices    chan uilink.Notice
+	ops        chan func()
+	frameDir   string
+	ownDir     bool
+	frameSeq   uint64
+	frameFiles [2]*os.File
+	frameSizes [2]int
+	framePaths [2]string
+	shutdown   context.CancelFunc
 }
 
 // NewService constructs a Service and creates the initial tab.
@@ -93,6 +96,12 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriteCloser) error {
 }
 
 func (s *Service) cleanup() {
+	for i, f := range s.frameFiles {
+		if f != nil {
+			_ = f.Close()
+			s.frameFiles[i] = nil
+		}
+	}
 	s.session.Close()
 	if s.ownDir && s.frameDir != "" {
 		_ = os.RemoveAll(s.frameDir)
@@ -147,6 +156,30 @@ func (s *Service) ownerLoop(ctx context.Context) {
 	}
 }
 
+func (s *Service) writeFrameSlot(slot uint64, pix []byte) (string, error) {
+	if s.frameFiles[slot] == nil {
+		path := filepath.Join(s.frameDir, fmt.Sprintf("frame-%d.rgba", slot))
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return "", err
+		}
+		s.frameFiles[slot] = f
+		s.framePaths[slot] = path
+		s.frameSizes[slot] = -1
+	}
+	f := s.frameFiles[slot]
+	if _, err := f.WriteAt(pix, 0); err != nil {
+		return "", err
+	}
+	if s.frameSizes[slot] != len(pix) {
+		if err := f.Truncate(int64(len(pix))); err != nil {
+			return "", err
+		}
+		s.frameSizes[slot] = len(pix)
+	}
+	return s.framePaths[slot], nil
+}
+
 func (s *Service) flushNotices() {
 	if s.session.DirtyState() {
 		snap := s.session.Snapshot()
@@ -156,8 +189,7 @@ func (s *Service) flushNotices() {
 		img := s.session.PageFrame()
 		s.frameSeq++
 		slot := s.frameSeq % 2
-		path := filepath.Join(s.frameDir, fmt.Sprintf("frame-%d.rgba", slot))
-		if err := os.WriteFile(path, img.Pix, 0o600); err == nil {
+		if path, err := s.writeFrameSlot(slot, img.Pix); err == nil {
 			activeID := 0
 			if t := s.session.ActiveTab(); t != nil {
 				activeID = t.ID
@@ -171,7 +203,7 @@ func (s *Service) flushNotices() {
 					Width:  b.Dx(),
 					Height: b.Dy(),
 					Stride: img.Stride,
-					Scale:  s.session.Snapshot().Scale,
+					Scale:  s.session.Scale(),
 					Format: "rgba8",
 					Path:   path,
 				},

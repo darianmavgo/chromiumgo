@@ -2,6 +2,8 @@ package browser
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -97,3 +99,51 @@ func TestSessionMultiTabAndOmnibox(t *testing.T) {
 		t.Fatalf("expected fresh New Tab after closing last tab, got %+v", snap.Tabs)
 	}
 }
+
+func TestSessionInteractiveInput(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html>
+		<body style="margin:0">
+			<input id="q" placeholder="Search..." style="width:200px;height:30px;padding:4px">
+			<div id="out">empty</div>
+			<script>
+				document.getElementById("q").addEventListener("input", function(e) {
+					document.getElementById("out").textContent = "typed:" + e.target.value;
+				});
+			</script>
+		</body>`))
+	}))
+	defer srv.Close()
+
+	s := NewSession(ctx, nil, nil, 800, 600, 1)
+	defer s.Close()
+	tab := s.NewTab(srv.URL, true)
+	settleSession(t, s)
+
+	// Click inside #q to focus it, then type "Go!" and Backspace once -> "Go".
+	s.Click(40, 15, 1, false)
+	if tab.Focused == nil || tab.Focused.Get("id") != "q" {
+		t.Fatalf("expected #q focused, got %+v", tab.Focused)
+	}
+	s.KeyPress(Key{Rune: 'G'})
+	s.KeyPress(Key{Rune: 'o'})
+	s.KeyPress(Key{Rune: '!'})
+	s.KeyPress(Key{Name: "Backspace"})
+
+	if got := tab.Focused.Get("value"); got != "Go" {
+		t.Fatalf("input value = %q, want %q", got, "Go")
+	}
+	if out := tab.Page.Doc.ByID("out").TextContent(); out != "typed:Go" {
+		t.Fatalf("JS input listener output = %q, want %q", out, "typed:Go")
+	}
+	// Verify PageFrame reuses backing framebuffer across calls.
+	f1 := s.PageFrame()
+	f2 := s.PageFrame()
+	if &f1.Pix[0] != &f2.Pix[0] {
+		t.Fatalf("expected PageFrame to reuse backing pixel buffer")
+	}
+}
+

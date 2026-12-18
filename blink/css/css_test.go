@@ -120,3 +120,71 @@ func TestParseColor(t *testing.T) {
 		t.Fatalf("named %+v", c)
 	}
 }
+
+func TestModernCSSFeatures(t *testing.T) {
+	doc, err := dom.ParseString(`
+		<style>
+			:root { --border: #24262b; --accent-soft: #e8622c24; --radius: 14px; }
+			body { font-size: 16px; color: #f2f1ed; }
+			h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); }
+			.nav { border-bottom: 1px solid var(--border); }
+			.hero { background: radial-gradient(120% 140% at 50% -20%, var(--accent-soft), transparent 60%); }
+			.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px 22px; }
+			.card { background: 0 0; border: none; border-radius: var(--radius); }
+			.thumb { aspect-ratio: 16/9; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); }
+			.thumb img { object-fit: cover; width: 100%; height: 100%; }
+			.badge { position: absolute; inset: 0; }
+		</style>
+		<body>
+			<nav id="nav" class="nav"></nav>
+			<section id="hero" class="hero"><h1 id="h1">Title</h1></section>
+			<div id="grid" class="grid">
+				<button id="card" class="card">
+					<span id="thumb" class="thumb"><img id="img" src="x.jpg"><span id="badge" class="badge"></span></span>
+				</button>
+			</div>
+		</body>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := Parse(UserAgent, OriginUA, &order)
+	rules = append(rules, Parse(doc.First("style").TextContent(), OriginAuthor, &order)...)
+	styles := Apply(doc, rules)
+
+	h1 := styles[doc.ByID("h1")]
+	// 4vw at DefaultViewportW=1280 is 51.2px, clamped to 2.6rem = 41.6px.
+	if h1.FontSize < 41.5 || h1.FontSize > 41.7 {
+		t.Fatalf("h1 clamp font-size: got %v, want ~41.6", h1.FontSize)
+	}
+	nav := styles[doc.ByID("nav")]
+	wantBorder := color.NRGBA{R: 0x24, G: 0x26, B: 0x2b, A: 255}
+	if nav.BorderWidth[2] != 1 || nav.BorderWidth[0] != 0 || nav.BorderColors[2] != wantBorder {
+		t.Fatalf("nav border-bottom: width=%v colors=%+v", nav.BorderWidth, nav.BorderColors)
+	}
+	hero := styles[doc.ByID("hero")]
+	if hero.RadialGrad == nil || hero.RadialGrad.StartColor.R != 0xe8 || hero.RadialGrad.StartColor.A != 0x24 || hero.RadialGrad.EndStop != 0.6 {
+		t.Fatalf("hero radial-gradient: %+v", hero.RadialGrad)
+	}
+	grid := styles[doc.ByID("grid")]
+	if grid.Display != "grid" || grid.RowGap != 28 || grid.ColGap != 22 || grid.GridTemplateCols != "repeat(auto-fill, minmax(260px, 1fr))" {
+		t.Fatalf("grid style: display=%s rowGap=%v colGap=%v cols=%q", grid.Display, grid.RowGap, grid.ColGap, grid.GridTemplateCols)
+	}
+	card := styles[doc.ByID("card")]
+	if card.HasBG || card.BorderWidth[0] != 0 || card.BorderRadius.Value != 14 {
+		t.Fatalf("card reset: hasBG=%v bw=%v radius=%+v", card.HasBG, card.BorderWidth, card.BorderRadius)
+	}
+	thumb := styles[doc.ByID("thumb")]
+	if thumb.AspectRatio < 1.77 || thumb.AspectRatio > 1.78 || thumb.Overflow != "hidden" || thumb.BorderColors[0] != wantBorder {
+		t.Fatalf("thumb: ar=%v overflow=%s border=%+v", thumb.AspectRatio, thumb.Overflow, thumb.BorderColors)
+	}
+	img := styles[doc.ByID("img")]
+	if img.ObjectFit != "cover" {
+		t.Fatalf("img object-fit: %q", img.ObjectFit)
+	}
+	badge := styles[doc.ByID("badge")]
+	if badge.Top.Unit != UnitPx || badge.Right.Unit != UnitPx || badge.Bottom.Unit != UnitPx || badge.Left.Unit != UnitPx {
+		t.Fatalf("badge inset: top=%+v right=%+v bottom=%+v left=%+v", badge.Top, badge.Right, badge.Bottom, badge.Left)
+	}
+}
+

@@ -8,7 +8,7 @@ html, body, div, p, h1, h2, h3, h4, h5, h6,
 ul, ol, li, section, article, header, footer, nav, main,
 blockquote, pre, figure, figcaption, hr, form, aside, dialog,
 details, summary, c-wiz { display: block; }
-head, style, script, link, meta, title, template, noscript, c-data { display: none; }
+head, style, script, link, meta, title, template, noscript, c-data, [hidden] { display: none; }
 span, a, em, strong, b, i, code, small, label { display: inline; }
 img, canvas, button, input, select, textarea { display: inline-block; }
 button { padding: 4px 10px; border: 1px solid #999; background-color: #f0f0f0; }

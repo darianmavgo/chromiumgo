@@ -176,14 +176,33 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 	case "margin-top", "margin-right", "margin-bottom", "margin-left",
 		"padding-top", "padding-right", "padding-bottom", "padding-left",
 		"width", "height", "min-width", "max-width", "min-height", "max-height",
-		"display", "color", "background-color", "opacity",
+		"display", "color", "background-color", "background-image", "opacity",
 		"box-sizing", "position", "top", "right", "bottom", "left",
-		"flex", "flex-direction", "justify-content", "align-items", "flex-grow",
+		"flex", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow",
 		"gap", "column-gap", "row-gap",
+		"grid-template-columns", "border-radius", "overflow", "aspect-ratio", "object-fit",
 		"font-size", "font-weight", "font-style", "font-family",
-		"text-align", "line-height", "white-space", "border-color":
+		"text-align", "text-decoration", "line-height", "white-space",
+		"border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color":
 		emit(prop, val, imp, order, out)
+	case "inset":
+		sides := boxSides(val)
+		if sides != nil {
+			names := [4]string{"top", "right", "bottom", "left"}
+			for i, name := range names {
+				emit(name, sides[i], imp, order, out)
+			}
+		}
 	case "background":
+		lowVal := strings.ToLower(strings.TrimSpace(val))
+		if lowVal == "none" || lowVal == "0 0" || lowVal == "0" || lowVal == "transparent" {
+			emit("background-color", "transparent", imp, order, out)
+			return
+		}
+		if strings.Contains(lowVal, "radial-gradient(") {
+			emit("background-image", val, imp, order, out)
+			return
+		}
 		for _, tok := range tokenize(val) {
 			if strings.Contains(tok, "var(") {
 				emit("background-color", tok, imp, order, out)
@@ -196,6 +215,8 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 		}
 	case "border":
 		expandBorder(val, imp, order, out)
+	case "border-top", "border-right", "border-bottom", "border-left":
+		expandSideBorder(prop, val, imp, order, out)
 	case "border-width":
 		sides := boxSides(val)
 		if sides == nil {
@@ -210,8 +231,8 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 	}
 }
 
-func expandBorder(val string, imp bool, order *int, out *[]Decl) {
-	width, style, col := "", "", ""
+func parseBorderShorthand(val string) (width, col string) {
+	style := ""
 	for _, tok := range tokenize(val) {
 		low := strings.ToLower(tok)
 		switch {
@@ -220,7 +241,9 @@ func expandBorder(val string, imp bool, order *int, out *[]Decl) {
 		case isBorderWidth(low):
 			width = low
 		default:
-			if _, _, ok := ParseColor(tok); ok {
+			if strings.Contains(tok, "var(") {
+				col = tok
+			} else if _, _, ok := ParseColor(tok); ok {
 				col = tok
 			}
 		}
@@ -237,10 +260,24 @@ func expandBorder(val string, imp bool, order *int, out *[]Decl) {
 	if col == "" {
 		col = "currentcolor"
 	}
+	return width, col
+}
+
+func expandBorder(val string, imp bool, order *int, out *[]Decl) {
+	width, col := parseBorderShorthand(val)
 	for _, name := range []string{"border-top-width", "border-right-width", "border-bottom-width", "border-left-width"} {
 		emit(name, width, imp, order, out)
 	}
 	emit("border-color", col, imp, order, out)
+	for _, name := range []string{"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"} {
+		emit(name, col, imp, order, out)
+	}
+}
+
+func expandSideBorder(side, val string, imp bool, order *int, out *[]Decl) {
+	width, col := parseBorderShorthand(val)
+	emit(side+"-width", width, imp, order, out)
+	emit(side+"-color", col, imp, order, out)
 }
 
 func isBorderStyle(s string) bool {

@@ -118,3 +118,77 @@ func TestFlexBorderBoxVarsAndPosition(t *testing.T) {
 		t.Fatalf("relative rel: X=%v Y=%v, want X=15 Y=45", rel.X, rel.Y)
 	}
 }
+
+func TestGridFlexShrinkAspectRatioAbsoluteAndInput(t *testing.T) {
+	doc, styles := styled(t, `<style>
+		* { box-sizing: border-box; }
+		body { margin: 0; }
+		#hero { display: flex; flex-direction: column; align-items: center; width: 800px; }
+		#cta { display: inline-block; padding: 10px 20px; }
+		#nav { display: flex; justify-content: space-between; align-items: center; width: 800px; }
+		#links { display: flex; gap: 20px; }
+		#toolbar { display: flex; justify-content: space-between; align-items: center; width: 800px; gap: 16px; }
+		#search { flex: 1; max-width: 360px; padding: 10px 14px; }
+		#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px 22px; width: 1132px; }
+		.card { display: flex; flex-direction: column; padding: 0; border: none; }
+		.thumb { display: block; position: relative; aspect-ratio: 16/9; overflow: hidden; }
+		.badge { position: absolute; bottom: 6px; right: 6px; padding: 2px 6px; }
+	</style><body>
+		<div id="nav"><a id="brand">Brand</a><div id="links"><a id="l1">Videos</a><a id="l2">Blog</a></div></div>
+		<div id="hero"><a id="cta">Subscribe on YouTube</a></div>
+		<div id="toolbar"><input id="search" placeholder="Search videos..."><span id="count">72 videos</span></div>
+		<div id="grid">
+			<div id="c1" class="card"><span id="t1" class="thumb"><span id="b1" class="badge">3:04</span></span></div>
+			<div id="c2" class="card"><span id="t2" class="thumb"></span></div>
+			<div id="c3" class="card"><span id="t3" class="thumb"></span></div>
+			<div id="c4" class="card"><span id="t4" class="thumb"></span></div>
+			<div id="c5" class="card"><span id="t5" class="thumb"></span></div>
+		</div>
+	</body>`)
+	root := Layout(doc, styles, nil, skia.NewFonts(), 1200)
+
+	// 1. Shrink-to-fit column flex button should not stretch full 800px and should be centered.
+	cta := root.ByID("cta")
+	if cta == nil || cta.W >= 400 || cta.X < 200 {
+		t.Fatalf("cta should shrink-to-fit and center: X=%v W=%v", cta.X, cta.W)
+	}
+
+	// 2. Nav justify-content: space-between should push #links to right edge of 800px nav.
+	links := root.ByID("links")
+	if links == nil || links.X+links.W < 790 || links.W > 300 {
+		t.Fatalf("nav links should hug right edge: X=%v W=%v", links.X, links.W)
+	}
+
+	// 3. Toolbar #search should clamp to max-width 360px and render placeholder text; #count hugs right edge.
+	search := root.ByID("search")
+	count := root.ByID("count")
+	if search == nil || search.W != 360 || len(search.Lines) != 1 || search.Lines[0].Runs[0].Text != "Search videos..." {
+		t.Fatalf("search input: W=%v lines=%+v", search.W, search.Lines)
+	}
+	if count == nil || count.X+count.W < 790 {
+		t.Fatalf("count should sit at right edge: X=%v W=%v", count.X, count.W)
+	}
+
+	// 4. Grid at 1132px with minmax(260px, 1fr) and colGap=22px -> 4 columns of 266.5px; c5 wraps to row 2.
+	c1, c2, c4, c5 := root.ByID("c1"), root.ByID("c2"), root.ByID("c4"), root.ByID("c5")
+	if c1.W < 265 || c1.W > 268 {
+		t.Fatalf("c1 grid col width: %v, want ~266.5", c1.W)
+	}
+	if c2.Y != c1.Y || c4.Y != c1.Y {
+		t.Fatalf("c1..c4 should share row 1: y=%v,%v,%v", c1.Y, c2.Y, c4.Y)
+	}
+	if c5.X != c1.X || c5.Y <= c1.Y+c1.H {
+		t.Fatalf("c5 should start row 2 below c1: c1=(%v,%v+%v) c5=(%v,%v)", c1.X, c1.Y, c1.H, c5.X, c5.Y)
+	}
+
+	// 5. Thumb aspect-ratio 16/9 (~149.9px tall) and badge anchored at bottom:6px right:6px.
+	t1, b1 := root.ByID("t1"), root.ByID("b1")
+	if t1.H < 148 || t1.H > 152 {
+		t.Fatalf("t1 16:9 height: %v, want ~149.9", t1.H)
+	}
+	if b1.W > 100 || (b1.X+b1.W) < (t1.X+t1.W-8) || (b1.Y+b1.H) < (t1.Y+t1.H-8) {
+		t.Fatalf("badge should anchor bottom-right of thumb: t1=(%v,%v,%v,%v) b1=(%v,%v,%v,%v)",
+			t1.X, t1.Y, t1.W, t1.H, b1.X, b1.Y, b1.W, b1.H)
+	}
+}
+

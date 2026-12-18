@@ -10,11 +10,21 @@ import (
 
 // Style is the computed style used by layout. Lengths that depend on the
 // containing block stay unresolved; font-size is in pixels.
+// RadialGradient represents a CSS radial-gradient() background image.
+type RadialGradient struct {
+	CX, CY     float64 // center as fraction of box width/height (e.g. 0.5, -0.2)
+	RX, RY     float64 // radii as fraction of box width/height (e.g. 1.2, 1.4)
+	StartColor color.NRGBA
+	EndColor   color.NRGBA
+	EndStop    float64 // fraction [0..1] where EndColor is reached (default 1.0)
+}
+
 type Style struct {
 	Display    string
 	Color      color.NRGBA
 	Background color.NRGBA
 	HasBG      bool
+	RadialGrad *RadialGradient
 	Opacity    float64
 
 	FontSize   float64
@@ -32,28 +42,37 @@ type Style struct {
 	Bottom    Length
 	Left      Length
 
-	Width, Height       Length
-	MinWidth, MaxWidth  Length
+	Width, Height        Length
+	MinWidth, MaxWidth   Length
 	MinHeight, MaxHeight Length
-	Margin              [4]Length // top right bottom left
-	Padding             [4]Length
-	BorderWidth         [4]float64 // pixels
-	BorderColor         color.NRGBA
+	AspectRatio          float64 // width / height when > 0
+	ObjectFit            string  // fill, cover, contain
+	Overflow             string  // visible, hidden
+	Margin               [4]Length // top right bottom left
+	Padding              [4]Length
+	BorderWidth          [4]float64 // pixels
+	BorderColor          color.NRGBA
+	BorderColors         [4]color.NRGBA // top right bottom left
+	BorderRadius         Length
 
-	FlexDirection  string // row, column, row-reverse, column-reverse
-	JustifyContent string // flex-start, center, flex-end, space-between, space-around
-	AlignItems     string // stretch, flex-start, center, flex-end
-	FlexGrow       float64
-	Gap            float64
+	FlexDirection    string // row, column, row-reverse, column-reverse
+	JustifyContent   string // flex-start, center, flex-end, space-between, space-around
+	AlignItems       string // stretch, flex-start, center, flex-end
+	FlexGrow         float64
+	Gap              float64
+	RowGap           float64
+	ColGap           float64
+	GridTemplateCols string
 
 	Vars map[string]string
 }
 
 // Initial is the root style before the user-agent sheet (medium font, black).
 func Initial() *Style {
+	black := color.NRGBA{A: 255}
 	return &Style{
 		Display:        "block",
-		Color:          color.NRGBA{A: 255},
+		Color:          black,
 		Opacity:        1,
 		FontSize:       16,
 		FontWeight:     400,
@@ -64,6 +83,10 @@ func Initial() *Style {
 		LineHeight:     Length{Unit: UnitAuto},
 		BoxSizing:      "content-box",
 		Position:       "static",
+		ObjectFit:      "fill",
+		Overflow:       "visible",
+		BorderColor:    black,
+		BorderColors:   [4]color.NRGBA{black, black, black, black},
 		FlexDirection:  "row",
 		JustifyContent: "flex-start",
 		AlignItems:     "stretch",
@@ -210,6 +233,8 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		LineHeight:     parent.LineHeight,
 		BoxSizing:      "content-box",
 		Position:       "static",
+		ObjectFit:      "fill",
+		Overflow:       "visible",
 		Top:            Length{Unit: UnitAuto},
 		Right:          Length{Unit: UnitAuto},
 		Bottom:         Length{Unit: UnitAuto},
@@ -340,7 +365,9 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		switch d := strings.ToLower(strings.TrimSpace(v)); d {
 		case "block", "inline", "inline-block", "none", "flex", "inline-flex", "grid", "inline-grid", "table", "table-row", "table-cell", "list-item":
 			st.Display = d
-		case "-webkit-box", "-webkit-flex":
+		case "-webkit-box":
+			st.Display = "block"
+		case "-webkit-flex":
 			st.Display = "flex"
 		case "-webkit-inline-flex":
 			st.Display = "inline-flex"
@@ -428,8 +455,66 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			if l, ok := parseLen(fields[0]); ok {
 				if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
 					st.Gap = px
+					st.RowGap = px
+					st.ColGap = px
 				}
 			}
+		}
+		if len(fields) > 1 {
+			if l, ok := parseLen(fields[1]); ok {
+				if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
+					st.ColGap = px
+				}
+			}
+		}
+	}
+	if v, ok := valOf("row-gap"); ok {
+		if l, ok := parseLen(v); ok {
+			if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
+				st.RowGap = px
+			}
+		}
+	}
+	if v, ok := valOf("column-gap"); ok {
+		if l, ok := parseLen(v); ok {
+			if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
+				st.ColGap = px
+			}
+		}
+	}
+	if v, ok := valOf("grid-template-columns"); ok {
+		st.GridTemplateCols = strings.TrimSpace(v)
+	}
+	if v, ok := valOf("border-radius"); ok {
+		fields := strings.Fields(v)
+		if len(fields) > 0 {
+			if l, ok := parseLen(fields[0]); ok {
+				st.BorderRadius = l
+			}
+		}
+	}
+	if v, ok := valOf("overflow"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "hidden", "clip", "scroll", "auto":
+			st.Overflow = "hidden"
+		default:
+			st.Overflow = "visible"
+		}
+	}
+	if v, ok := valOf("aspect-ratio"); ok {
+		if r, ok := parseAspectRatio(v); ok {
+			st.AspectRatio = r
+		}
+	}
+	if v, ok := valOf("object-fit"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "cover", "contain", "fill":
+			st.ObjectFit = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	if v, ok := valOf("background-image"); ok {
+		if g := parseRadialGradient(v); g != nil {
+			st.RadialGrad = g
 		}
 	}
 	if v, ok := valOf("text-align"); ok {
@@ -510,7 +595,128 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.BorderColor = c
 		}
 	}
+	st.BorderColors = [4]color.NRGBA{st.BorderColor, st.BorderColor, st.BorderColor, st.BorderColor}
+	for i, name := range [4]string{"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"} {
+		if v, ok := valOf(name); ok {
+			if c, current, ok := ParseColor(v); ok {
+				if current {
+					c = st.Color
+				}
+				st.BorderColors[i] = c
+			}
+		}
+	}
 	return st
+}
+
+func parseAspectRatio(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if a, b, ok := strings.Cut(s, "/"); ok {
+		fa, err1 := strconv.ParseFloat(strings.TrimSpace(a), 64)
+		fb, err2 := strconv.ParseFloat(strings.TrimSpace(b), 64)
+		if err1 == nil && err2 == nil && fa > 0 && fb > 0 {
+			return fa / fb, true
+		}
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err == nil && f > 0 {
+		return f, true
+	}
+	return 0, false
+}
+
+// parseRadialGradient parses simple radial-gradient([rx% ry% at cx% cy%,] startCol, endCol [stop%]).
+func parseRadialGradient(s string) *RadialGradient {
+	low := strings.ToLower(s)
+	idx := strings.Index(low, "radial-gradient(")
+	if idx < 0 {
+		return nil
+	}
+	start := idx + len("radial-gradient(")
+	depth, end := 1, start
+	for end < len(s) && depth > 0 {
+		if s[end] == '(' {
+			depth++
+		} else if s[end] == ')' {
+			depth--
+			if depth == 0 {
+				break
+			}
+		}
+		end++
+	}
+	if depth != 0 {
+		return nil
+	}
+	args := splitTopCommas(s[start:end])
+	if len(args) < 2 {
+		return nil
+	}
+	g := &RadialGradient{CX: 0.5, CY: 0.5, RX: 0.8, RY: 0.8, EndStop: 1.0}
+	colIdx := 0
+	if strings.Contains(strings.ToLower(args[0]), "at ") || strings.HasSuffix(strings.TrimSpace(args[0]), "%") {
+		colIdx = 1
+		shape, pos, hasAt := strings.Cut(strings.ToLower(args[0]), "at")
+		shFields := strings.Fields(shape)
+		if len(shFields) >= 1 {
+			if v, ok := parsePctFrac(shFields[0]); ok && v > 0 {
+				g.RX = v
+				g.RY = v
+			}
+		}
+		if len(shFields) >= 2 {
+			if v, ok := parsePctFrac(shFields[1]); ok && v > 0 {
+				g.RY = v
+			}
+		}
+		if hasAt {
+			pFields := strings.Fields(pos)
+			if len(pFields) >= 1 {
+				if v, ok := parsePctFrac(pFields[0]); ok {
+					g.CX = v
+				}
+			}
+			if len(pFields) >= 2 {
+				if v, ok := parsePctFrac(pFields[1]); ok {
+					g.CY = v
+				}
+			}
+		}
+	}
+	if colIdx+1 >= len(args) {
+		return nil
+	}
+	c1Toks := tokenize(args[colIdx])
+	c2Toks := tokenize(args[colIdx+1])
+	if len(c1Toks) == 0 || len(c2Toks) == 0 {
+		return nil
+	}
+	c1, _, ok1 := ParseColor(c1Toks[0])
+	c2, _, ok2 := ParseColor(c2Toks[0])
+	if !ok1 || !ok2 {
+		return nil
+	}
+	g.StartColor = c1
+	g.EndColor = c2
+	if len(c2Toks) >= 2 {
+		if v, ok := parsePctFrac(c2Toks[1]); ok && v > 0 {
+			g.EndStop = v
+		}
+	}
+	return g
+}
+
+func parsePctFrac(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if !strings.HasSuffix(s, "%") {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
+	if err != nil {
+		return 0, false
+	}
+	return v / 100.0, true
 }
 
 // resolveVars expands CSS var(--name[, fallback]) expressions up to depth 8.
@@ -594,6 +800,12 @@ func resolveFontSize(s string, parent float64) float64 {
 			return l.Value
 		case UnitEm:
 			return l.Value * parent
+		case UnitRem:
+			return l.Value * RootFontSize
+		case UnitVw:
+			return l.Value * DefaultViewportW / 100.0
+		case UnitVh:
+			return l.Value * DefaultViewportH / 100.0
 		case UnitPercent:
 			return l.Value / 100 * parent
 		}
@@ -639,8 +851,11 @@ func parseLineHeight(s string, font float64) Length {
 		return Length{Unit: UnitPx, Value: font * v / 100}
 	}
 	if l, ok := parseLen(s); ok {
-		if l.Unit == UnitEm {
+		switch l.Unit {
+		case UnitEm:
 			return Length{Unit: UnitPx, Value: l.Value * font}
+		case UnitRem:
+			return Length{Unit: UnitPx, Value: l.Value * RootFontSize}
 		}
 		return l
 	}

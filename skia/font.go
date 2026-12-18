@@ -73,8 +73,10 @@ type Face struct {
 	LineGap float64
 	Size    float64
 
-	fonts *Fonts
-	key   fontKey
+	fonts    *Fonts
+	key      fontKey
+	asciiAdv [128]fixed.Int26_6
+	hasASCII bool
 }
 
 // Scaled is the same font at s times the size, for drawing on a display
@@ -144,12 +146,18 @@ func (fs *Fonts) face(fam string, sizePx float64, weight int, italic bool) *Face
 	}
 	m := xf.Metrics()
 	f := &Face{
-		Face:    xf,
-		Size:    sizePx,
-		Ascent:  math.Round(float64(m.Ascent) / 64),
-		Descent: math.Round(float64(m.Descent) / 64),
-		fonts:   fs,
-		key:     key,
+		Face:     xf,
+		Size:     sizePx,
+		Ascent:   math.Round(float64(m.Ascent) / 64),
+		Descent:  math.Round(float64(m.Descent) / 64),
+		fonts:    fs,
+		key:      key,
+		hasASCII: true,
+	}
+	for r := rune(0); r < 128; r++ {
+		if a, ok := xf.GlyphAdvance(r); ok {
+			f.asciiAdv[r] = a
+		}
 	}
 	gap := math.Round(float64(m.Height)/64 - float64(m.Ascent+m.Descent)/64)
 	if gap > 0 {
@@ -188,7 +196,26 @@ func (f *Face) Measure(s string) float64 {
 		return 0
 	}
 	var adv fixed.Int26_6
+	if f.hasASCII {
+		ascii := true
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b >= 128 {
+				ascii = false
+				break
+			}
+			adv += f.asciiAdv[b]
+		}
+		if ascii {
+			return float64(adv) / 64
+		}
+		adv = 0
+	}
 	for _, r := range s {
+		if r < 128 && f.hasASCII {
+			adv += f.asciiAdv[r]
+			continue
+		}
 		a, ok := f.Face.GlyphAdvance(r)
 		if ok {
 			adv += a

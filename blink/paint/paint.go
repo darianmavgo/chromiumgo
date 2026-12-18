@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 
+	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
 	"github.com/darianmavgo/chromiumgo/skia"
 )
@@ -33,13 +34,20 @@ func PaintScaled(dst *image.NRGBA, root *layout.Box, scale float64) {
 		scale = 1
 	}
 	skia.Fill(dst, dst.Bounds(), pageBackground(root))
-	p := painter{dst: dst, s: scale}
-	p.box(root)
+	b := dst.Bounds()
+	p := painter{
+		dst:  dst,
+		s:    scale,
+		minY: float64(b.Min.Y) / scale,
+		maxY: float64(b.Max.Y) / scale,
+	}
+	p.box(root, 0)
 }
 
 type painter struct {
-	dst *image.NRGBA
-	s   float64
+	dst        *image.NRGBA
+	s          float64
+	minY, maxY float64
 }
 
 func (p painter) rect(x, y, w, h float64, c color.NRGBA) {
@@ -47,8 +55,42 @@ func (p painter) rect(x, y, w, h float64, c color.NRGBA) {
 	skia.FillRect(p.dst, x0, y0, math.Round((x+w)*p.s)-x0, math.Round((y+h)*p.s)-y0, c)
 }
 
-func (p painter) image(x0, y0, x1, y1 float64, img image.Image) {
-	skia.DrawImage(p.dst, image.Rect(int(math.Floor(x0*p.s)), int(math.Floor(y0*p.s)), int(math.Ceil(x1*p.s)), int(math.Ceil(y1*p.s))), img)
+func (p painter) roundedRect(x, y, w, h, rad float64, c color.NRGBA) {
+	if rad <= 0.5 {
+		p.rect(x, y, w, h, c)
+		return
+	}
+	x0, y0 := math.Round(x*p.s), math.Round(y*p.s)
+	skia.FillRoundedRect(p.dst, x0, y0, math.Round((x+w)*p.s)-x0, math.Round((y+h)*p.s)-y0, rad*p.s, c)
+}
+
+func (p painter) imageStyled(x0, y0, x1, y1 float64, img image.Image, rad float64, cover bool) {
+	r := image.Rect(int(math.Floor(x0*p.s)), int(math.Floor(y0*p.s)), int(math.Ceil(x1*p.s)), int(math.Ceil(y1*p.s)))
+	skia.DrawImageStyled(p.dst, r, img, rad*p.s, cover)
+}
+
+func boxRadius(b *layout.Box) float64 {
+	if b == nil || b.Style == nil {
+		return 0
+	}
+	r := b.Style.BorderRadius
+	if r.Unit == css.UnitAuto || r.Value <= 0 {
+		return 0
+	}
+	minSide := math.Min(b.W, b.H)
+	if minSide <= 0 {
+		return 0
+	}
+	var px float64
+	if r.Unit == css.UnitPercent {
+		px = minSide * r.Value / 100.0
+	} else if v, ok := css.Resolve(r, b.Style.FontSize, minSide); ok {
+		px = v
+	}
+	if px > minSide*0.5 {
+		px = minSide * 0.5
+	}
+	return px
 }
 
 func pageBackground(root *layout.Box) color.NRGBA {
@@ -76,61 +118,130 @@ func pageBackground(root *layout.Box) color.NRGBA {
 	return white
 }
 
-func (p painter) box(b *layout.Box) {
+func (p painter) box(b *layout.Box, clipRad float64) {
 	if b == nil {
 		return
 	}
 	if b.Style != nil && b.Style.Opacity <= 0 {
 		return
 	}
-	if b.Style != nil && b.Style.HasBG {
-		bg := b.Style.Background
-		if b.Style.Opacity < 1 {
-			bg.A = uint8(math.Round(float64(bg.A) * b.Style.Opacity))
+	ownRad := boxRadius(b)
+	inView := b.H <= 0 || (b.Y+b.H >= p.minY && b.Y <= p.maxY)
+
+	// If overflow is hidden and the box is completely outside the viewport, skip subtree.
+	if !inView && b.Style != nil && b.Style.Overflow == "hidden" {
+		return
+	}
+
+	deferBorder := false
+	if inView {
+		if b.Style != nil && b.Style.HasBG {
+			bg := b.Style.Background
+			if b.Style.Opacity < 1 {
+				bg.A = uint8(math.Round(float64(bg.A) * b.Style.Opacity))
+			}
+			p.roundedRect(b.X, b.Y, b.W, b.H, ownRad, bg)
 		}
-		p.rect(b.X, b.Y, b.W, b.H, bg)
-	}
-	p.border(b)
-	if b.Image != nil && b.ContentW > 0 && b.ContentH > 0 {
-		x0 := math.Floor(b.X + b.BorderW[3] + b.Pad[3])
-		y0 := math.Floor(b.Y + b.BorderW[0] + b.Pad[0])
-		p.image(x0, y0, x0+math.Round(b.ContentW), y0+math.Round(b.ContentH), b.Image)
-	}
-	for _, ln := range b.Lines {
-		for _, r := range ln.Runs {
-			if r.Img != nil {
-				p.image(math.Floor(r.X), math.Floor(ln.Y), math.Ceil(r.X+r.ImgW), math.Ceil(ln.Y+r.ImgH), r.Img)
+		if b.Style != nil && b.Style.RadialGrad != nil {
+			g := b.Style.RadialGrad
+			x0, y0 := math.Round(b.X*p.s), math.Round(b.Y*p.s)
+			w0 := math.Round((b.X+b.W)*p.s) - x0
+			h0 := math.Round((b.Y+b.H)*p.s) - y0
+			skia.FillRadialGradient(p.dst, x0, y0, w0, h0, g.CX, g.CY, g.RX, g.RY, g.StartColor, g.EndColor, g.EndStop)
+		}
+		if b.Style != nil && b.Style.Overflow == "hidden" && ownRad > 0.5 && hasBorder(b) {
+			deferBorder = true
+		} else {
+			p.border(b, ownRad)
+		}
+		if b.Image != nil && b.ContentW > 0 && b.ContentH > 0 {
+			x0 := math.Floor(b.X + b.BorderW[3] + b.Pad[3])
+			y0 := math.Floor(b.Y + b.BorderW[0] + b.Pad[0])
+			imgRad := math.Max(ownRad-b.BorderW[0], clipRad)
+			if imgRad < 0 {
+				imgRad = 0
+			}
+			cover := b.Style != nil && b.Style.ObjectFit == "cover"
+			p.imageStyled(x0, y0, x0+math.Round(b.ContentW), y0+math.Round(b.ContentH), b.Image, imgRad, cover)
+		}
+		for _, ln := range b.Lines {
+			if ln.Y+ln.H < p.minY || ln.Y > p.maxY {
 				continue
 			}
-			if r.Text != "" {
-				skia.DrawText(p.dst, r.Face.Scaled(p.s), r.Text, r.X*p.s, math.Round(ln.Baseline*p.s), r.Color)
+			for _, r := range ln.Runs {
+				if r.Img != nil {
+					imgRad := clipRad
+					cover := false
+					if r.Style != nil {
+						cover = r.Style.ObjectFit == "cover"
+						if r.Style.BorderRadius.Value > 0 {
+							minSide := math.Min(r.ImgW, r.ImgH)
+							if r.Style.BorderRadius.Unit == css.UnitPercent {
+								imgRad = math.Max(imgRad, minSide*r.Style.BorderRadius.Value/100.0)
+							} else if v, ok := css.Resolve(r.Style.BorderRadius, r.Style.FontSize, minSide); ok {
+								imgRad = math.Max(imgRad, v)
+							}
+						}
+					}
+					p.imageStyled(math.Floor(r.X), math.Floor(ln.Y), math.Ceil(r.X+r.ImgW), math.Ceil(ln.Y+r.ImgH), r.Img, imgRad, cover)
+					continue
+				}
+				if r.Text != "" {
+					skia.DrawText(p.dst, r.Face.Scaled(p.s), r.Text, r.X*p.s, math.Round(ln.Baseline*p.s), r.Color)
+				}
 			}
 		}
 	}
+
+	childClip := 0.0
+	if b.Style != nil && b.Style.Overflow == "hidden" && ownRad > 0.5 {
+		childClip = math.Max(0, ownRad-b.BorderW[0])
+	}
 	for _, c := range b.Children {
-		p.box(c)
+		cClip := 0.0
+		// Only propagate parent rounded clip onto non-positioned children filling the container.
+		if childClip > 0 && (c.Style == nil || (c.Style.Position != "absolute" && c.Style.Position != "fixed")) {
+			cClip = childClip
+		}
+		p.box(c, cClip)
+	}
+	if deferBorder {
+		p.border(b, ownRad)
 	}
 }
 
-func (p painter) border(b *layout.Box) {
-	if b.Style == nil {
-		return
-	}
-	col := b.Style.BorderColor
-	if col.A == 0 {
+func hasBorder(b *layout.Box) bool {
+	return b.BorderW[0] > 0 || b.BorderW[1] > 0 || b.BorderW[2] > 0 || b.BorderW[3] > 0
+}
+
+func (p painter) border(b *layout.Box, rad float64) {
+	if b.Style == nil || !hasBorder(b) {
 		return
 	}
 	bt, br, bb, bl := b.BorderW[0], b.BorderW[1], b.BorderW[2], b.BorderW[3]
-	if bt > 0 {
-		p.rect(b.X, b.Y, b.W, bt, col)
+	cols := b.Style.BorderColors
+	// Fallback to legacy BorderColor if BorderColors was not populated (e.g. synthetic test Style).
+	if cols[0].A == 0 && cols[1].A == 0 && cols[2].A == 0 && cols[3].A == 0 && b.Style.BorderColor.A > 0 {
+		c := b.Style.BorderColor
+		cols = [4]color.NRGBA{c, c, c, c}
 	}
-	if bb > 0 {
-		p.rect(b.X, b.Y+b.H-bb, b.W, bb, col)
+	if rad > 0.5 && bt > 0 && br > 0 && bb > 0 && bl > 0 && cols[0].A > 0 {
+		x0, y0 := math.Round(b.X*p.s), math.Round(b.Y*p.s)
+		w0 := math.Round((b.X+b.W)*p.s) - x0
+		h0 := math.Round((b.Y+b.H)*p.s) - y0
+		skia.StrokeRoundedRect(p.dst, x0, y0, w0, h0, rad*p.s, bt*p.s, cols[0])
+		return
 	}
-	if bl > 0 {
-		p.rect(b.X, b.Y+bt, bl, b.H-bt-bb, col)
+	if bt > 0 && cols[0].A > 0 {
+		p.rect(b.X, b.Y, b.W, bt, cols[0])
 	}
-	if br > 0 {
-		p.rect(b.X+b.W-br, b.Y+bt, br, b.H-bt-bb, col)
+	if bb > 0 && cols[2].A > 0 {
+		p.rect(b.X, b.Y+b.H-bb, b.W, bb, cols[2])
+	}
+	if bl > 0 && cols[3].A > 0 {
+		p.rect(b.X, b.Y+bt, bl, b.H-bt-bb, cols[3])
+	}
+	if br > 0 && cols[1].A > 0 {
+		p.rect(b.X+b.W-br, b.Y+bt, br, b.H-bt-bb, cols[1])
 	}
 }

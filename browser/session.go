@@ -60,6 +60,7 @@ type Tab struct {
 	BoxW    float64
 	DocH    float64
 	ScrollY float64
+	Focused *dom.Node
 
 	History []Entry
 	HPos    int
@@ -124,6 +125,7 @@ type Session struct {
 	cssW, cssH int
 	dw, dh     int
 	scale      float64
+	frameBuf   *image.NRGBA
 
 	tabs     []*Tab
 	active   int // index in tabs
@@ -435,7 +437,7 @@ func (s *Session) Finish(r TabLoadResult) {
 	if t.Page != nil && t.Page != r.Page {
 		_ = t.Page.Close()
 	}
-	t.Page, t.Box, t.BoxW = r.Page, r.Box, r.Width
+	t.Page, t.Box, t.BoxW, t.Focused = r.Page, r.Box, r.Width, nil
 	_, t.DocH = t.Box.Extent()
 
 	entry := Entry{URL: r.Page.URL}
@@ -612,7 +614,13 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 	}
 	n := t.Box.HitTest(cssX, cssY+t.ScrollY)
 	if n == nil {
+		t.Focused = nil
 		return
+	}
+	if el := closestInteractive(n); el != nil && (el.Tag == "input" || el.Tag == "textarea") {
+		t.Focused = el
+	} else {
+		t.Focused = nil
 	}
 	// Dispatch JS click event if the page has a live JS runtime.
 	if t.Page.Runtime != nil && t.Page.JSDOM != nil {
@@ -674,9 +682,44 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 	}
 }
 
-// KeyPress handles page-level navigation & scrolling keyboard shortcuts.
+// KeyPress handles focused form input typing and page-level navigation shortcuts.
 func (s *Session) KeyPress(k Key) {
 	t := s.ActiveTab()
+	if t != nil && t.Focused != nil && t.Page != nil && !k.Ctrl && !k.Alt {
+		if k.Name == "Escape" {
+			t.Focused = nil
+			s.dirtyFrame = true
+			return
+		}
+		cur := t.Focused.Get("value")
+		changed := false
+		switch {
+		case k.Name == "Backspace":
+			if len(cur) > 0 {
+				rs := []rune(cur)
+				cur = string(rs[:len(rs)-1])
+				changed = true
+			}
+		case k.Rune >= 32:
+			cur += string(k.Rune)
+			changed = true
+		}
+		if changed {
+			t.Focused.SetAttr("value", cur)
+			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+				id := t.Page.JSDOM.ID(t.Focused)
+				_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) { el.value = %q; el.dispatchEvent(new Event("input", { bubbles: true })); } })();`, id, cur), "input")
+			}
+			t.Box = t.Page.Layout(float64(s.cssW))
+			t.BoxW = float64(s.cssW)
+			_, t.DocH = t.Box.Extent()
+			s.clampTabScroll(t)
+			s.dirtyFrame = true
+			s.dirtyState = true
+			return
+		}
+	}
+
 	page := float64(s.cssH) - lineStep
 	switch {
 	case (k.Ctrl) && (k.Rune == 't' || k.Rune == 'T'):
@@ -820,6 +863,9 @@ func (s *Session) Suggest(query string) []OmniboxSuggestion {
 	return out
 }
 
+// Scale returns the current HiDPI device pixel scale factor.
+func (s *Session) Scale() float64 { return s.scale }
+
 // Snapshot returns the current StateSnapshot and clears DirtyState.
 func (s *Session) Snapshot() StateSnapshot {
 	s.dirtyState = false
@@ -851,7 +897,14 @@ func (s *Session) PageFrame() *image.NRGBA {
 	if t != nil {
 		sy = int(math.Round(t.ScrollY * s.scale))
 	}
-	view := image.NewNRGBA(image.Rect(0, sy, s.dw, sy+s.dh))
+	if s.frameBuf == nil || s.frameBuf.Rect.Dx() != s.dw || s.frameBuf.Rect.Dy() != s.dh {
+		s.frameBuf = image.NewNRGBA(image.Rect(0, 0, s.dw, s.dh))
+	}
+	view := &image.NRGBA{
+		Pix:    s.frameBuf.Pix,
+		Stride: s.frameBuf.Stride,
+		Rect:   image.Rect(0, sy, s.dw, sy+s.dh),
+	}
 	if t != nil && t.Box != nil {
 		paint.PaintScaled(view, t.Box, s.scale)
 	} else {

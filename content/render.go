@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/darianmavgo/chromiumgo/blink/css"
@@ -193,9 +194,18 @@ func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Option
 	if t := doc.First("title"); t != nil {
 		out.Title = strings.Join(strings.Fields(t.TextContent()), " ")
 	}
-	var sheets []string
+	type sheetItem struct {
+		inline string
+		href   string
+	}
+	type imgItem struct {
+		node *dom.Node
+		src  string
+	}
+	var sheetItems []sheetItem
+	var imgItems []imgItem
+	var wasmNodes []*dom.Node
 	replaced := out.Replaced
-	var wasmErr error
 
 	var walk func(*dom.Node)
 	walk = func(n *dom.Node) {
@@ -204,36 +214,18 @@ func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Option
 		}
 		switch n.Tag {
 		case "style":
-			sheets = append(sheets, n.TextContent())
+			sheetItems = append(sheetItems, sheetItem{inline: n.TextContent()})
 		case "link":
 			if hasWord(n.Get("rel"), "stylesheet") && n.Get("href") != "" {
-				b, err := readRef(ctx, base, n.Get("href"), f)
-				if err != nil {
-					out.Warnings = append(out.Warnings, err.Error())
-				} else {
-					sheets = append(sheets, string(b))
-				}
+				sheetItems = append(sheetItems, sheetItem{href: n.Get("href")})
 			}
 		case "img":
 			if src := n.Get("src"); src != "" {
-				b, err := readRef(ctx, base, src, f)
-				if err != nil {
-					out.Warnings = append(out.Warnings, err.Error())
-					break
-				}
-				img, _, err := skia.Decode(b)
-				if err != nil {
-					out.Warnings = append(out.Warnings, fmt.Sprintf("image %s: %v", src, err))
-					break
-				}
-				replaced[n] = img
+				imgItems = append(imgItems, imgItem{node: n, src: src})
 			}
 		case "script":
-			if wasmErr != nil || !strings.EqualFold(n.Get("type"), "application/wasm") {
-				break
-			}
-			if err := runWasm(ctx, doc, n, base, f, replaced); err != nil {
-				wasmErr = err
+			if strings.EqualFold(n.Get("type"), "application/wasm") {
+				wasmNodes = append(wasmNodes, n)
 			}
 		}
 		for _, c := range n.Children {
@@ -244,8 +236,114 @@ func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Option
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if wasmErr != nil {
-		return nil, wasmErr
+
+	// Fetch external stylesheets and images concurrently with a bounded worker pool
+	// while preserving document order for sheets and warnings.
+	const maxWorkers = 12
+	type fetchJob struct {
+		isSheet bool
+		idx     int
+		ref     string
+	}
+	var jobs []fetchJob
+	sheetTexts := make([]string, len(sheetItems))
+	sheetWarns := make([]string, len(sheetItems))
+	for i, it := range sheetItems {
+		if it.href == "" {
+			sheetTexts[i] = it.inline
+		} else {
+			jobs = append(jobs, fetchJob{isSheet: true, idx: i, ref: it.href})
+		}
+	}
+
+	// Deduplicate identical image src URLs so repeated images fetch & decode once.
+	type uniqueImg struct {
+		src   string
+		nodes []*dom.Node
+		img   image.Image
+		warn  string
+	}
+	imgBySrc := map[string]int{}
+	var uniqImgs []uniqueImg
+	for _, it := range imgItems {
+		if idx, ok := imgBySrc[it.src]; ok {
+			uniqImgs[idx].nodes = append(uniqImgs[idx].nodes, it.node)
+		} else {
+			idx = len(uniqImgs)
+			imgBySrc[it.src] = idx
+			uniqImgs = append(uniqImgs, uniqueImg{src: it.src, nodes: []*dom.Node{it.node}})
+			jobs = append(jobs, fetchJob{isSheet: false, idx: idx, ref: it.src})
+		}
+	}
+
+	if len(jobs) > 0 {
+		workers := maxWorkers
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		ch := make(chan fetchJob, len(jobs))
+		for _, j := range jobs {
+			ch <- j
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for j := range ch {
+					if ctx.Err() != nil {
+						return
+					}
+					b, err := readRef(ctx, base, j.ref, f)
+					if j.isSheet {
+						if err != nil {
+							sheetWarns[j.idx] = err.Error()
+						} else {
+							sheetTexts[j.idx] = string(b)
+						}
+						continue
+					}
+					if err != nil {
+						uniqImgs[j.idx].warn = err.Error()
+						continue
+					}
+					img, _, err := skia.Decode(b)
+					if err != nil {
+						uniqImgs[j.idx].warn = fmt.Sprintf("image %s: %v", j.ref, err)
+						continue
+					}
+					uniqImgs[j.idx].img = img
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var sheets []string
+	for i := range sheetItems {
+		if sheetWarns[i] != "" {
+			out.Warnings = append(out.Warnings, sheetWarns[i])
+		} else if sheetTexts[i] != "" {
+			sheets = append(sheets, sheetTexts[i])
+		}
+	}
+	for i := range uniqImgs {
+		if uniqImgs[i].warn != "" {
+			out.Warnings = append(out.Warnings, uniqImgs[i].warn)
+		} else if uniqImgs[i].img != nil {
+			for _, node := range uniqImgs[i].nodes {
+				replaced[node] = uniqImgs[i].img
+			}
+		}
+	}
+	for _, wn := range wasmNodes {
+		if err := runWasm(ctx, doc, wn, base, f, replaced); err != nil {
+			return nil, err
+		}
 	}
 
 	out.sheets = sheets
