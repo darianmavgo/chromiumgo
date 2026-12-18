@@ -46,6 +46,7 @@ type Run struct {
 	Color      color.NRGBA
 	Img        image.Image
 	ImgW, ImgH float64
+	Node       *dom.Node // element the run came from (a text's parent, or the img/canvas)
 }
 
 // ByID finds a box whose element has id.
@@ -388,6 +389,7 @@ type atom struct {
 	w, h    float64
 	face    *skia.Face
 	advance float64
+	node    *dom.Node
 }
 
 func (e *engine) wrapLines(nodes []*dom.Node, block *css.Style, x, y, maxW float64) []Line {
@@ -427,17 +429,17 @@ func (e *engine) wrapLines(nodes []*dom.Node, block *css.Style, x, y, maxW float
 				flush()
 				continue
 			}
-			cur.add(Run{Text: " ", X: 0, W: a.advance, Face: a.face, Color: a.st.Color}, a.advance, a.face, 0)
+			cur.add(Run{Text: " ", X: 0, W: a.advance, Face: a.face, Color: a.st.Color, Node: a.node}, a.advance, a.face, 0)
 		case atomWord:
 			if cur.width > 0 && cur.width+a.advance > limit {
 				flush()
 			}
-			cur.add(Run{Text: a.text, W: a.advance, Face: a.face, Color: a.st.Color}, a.advance, a.face, 0)
+			cur.add(Run{Text: a.text, W: a.advance, Face: a.face, Color: a.st.Color, Node: a.node}, a.advance, a.face, 0)
 		case atomImage:
 			if cur.width > 0 && cur.width+a.w > limit {
 				flush()
 			}
-			cur.add(Run{Img: a.img, W: a.w, ImgW: a.w, ImgH: a.h}, a.w, nil, a.h)
+			cur.add(Run{Img: a.img, W: a.w, ImgW: a.w, ImgH: a.h, Node: a.node}, a.w, nil, a.h)
 		}
 	}
 	flush()
@@ -546,7 +548,11 @@ func (e *engine) collectOne(n *dom.Node, out *[]atom) {
 	}
 	if n.Type == dom.TypeText {
 		st := e.style(n.Parent)
+		start := len(*out)
 		e.appendText(n.Text, st, out)
+		for i := start; i < len(*out); i++ {
+			(*out)[i].node = n.Parent
+		}
 		return
 	}
 	if n.Type != dom.TypeElement {
@@ -578,7 +584,7 @@ func (e *engine) collectOne(n *dom.Node, out *[]atom) {
 			}
 			w, h = replacedSize(n, img, sw, sh, ws, hs)
 		}
-		*out = append(*out, atom{kind: atomImage, st: st, img: img, w: w, h: h})
+		*out = append(*out, atom{kind: atomImage, st: st, img: img, w: w, h: h, node: n})
 		return
 	}
 	for _, c := range n.Children {

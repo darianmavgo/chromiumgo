@@ -72,6 +72,18 @@ type Face struct {
 	Descent float64
 	LineGap float64
 	Size    float64
+
+	fonts *Fonts
+	key   fontKey
+}
+
+// Scaled is the same font at s times the size, for drawing on a display
+// with s device pixels per CSS pixel.
+func (f *Face) Scaled(s float64) *Face {
+	if f == nil || s == 1 || f.fonts == nil {
+		return f
+	}
+	return f.fonts.face(f.key.family, f.Size*s, f.key.weight, f.key.italic)
 }
 
 // Fonts caches faces for a document.
@@ -108,6 +120,10 @@ func (fs *Fonts) Face(family string, sizePx float64, weight int, italic bool) *F
 	if fam == "" {
 		fam = "go"
 	}
+	return fs.face(fam, sizePx, weight, italic)
+}
+
+func (fs *Fonts) face(fam string, sizePx float64, weight int, italic bool) *Face {
 	key := fontKey{fam, sizePx, weight, italic}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -132,6 +148,8 @@ func (fs *Fonts) Face(family string, sizePx float64, weight int, italic bool) *F
 		Size:    sizePx,
 		Ascent:  math.Round(float64(m.Ascent) / 64),
 		Descent: math.Round(float64(m.Descent) / 64),
+		fonts:   fs,
+		key:     key,
 	}
 	gap := math.Round(float64(m.Height)/64 - float64(m.Ascent+m.Descent)/64)
 	if gap > 0 {

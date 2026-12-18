@@ -18,9 +18,7 @@ import (
 	"strings"
 
 	"github.com/darianmavgo/chromiumgo/content"
-	"github.com/darianmavgo/chromiumgo/net/cache"
-	"github.com/darianmavgo/chromiumgo/net/fetch"
-	"github.com/darianmavgo/chromiumgo/store"
+	profilepkg "github.com/darianmavgo/chromiumgo/profiles"
 )
 
 func main() {
@@ -68,13 +66,13 @@ func runRender(args []string) int {
 		return 2
 	}
 	ctx := context.Background()
-	dir := profileDir(*profile)
-	st, c, err := openProfile(dir)
+	prof, err := profilepkg.Open(ctx, profilepkg.Dir(*profile))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "chromiumgo: %v\n", err)
 		return 1
 	}
-	defer st.Close()
+	defer prof.Close()
+	st := prof.Store
 
 	vw := *width
 	if vw <= 0 {
@@ -84,16 +82,7 @@ func runRender(args []string) int {
 			}
 		}
 	}
-	f := fetch.New()
-	f.Cache = c
-	if ua, ok, _ := st.Get(ctx, "user_agent"); ok && ua != "" {
-		f.UserAgent = ua
-	}
-	if v, ok, _ := st.Get(ctx, "cache.max_bytes"); ok {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			c.MaxBytes = n
-		}
-	}
+	f := prof.Fetcher
 	res, err := content.Render(ctx, pos[0], content.Options{ViewportWidth: vw, Fetcher: f})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "chromiumgo: %v\n", err)
@@ -124,13 +113,14 @@ func runConfig(args []string) int {
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
-	st, _, err := openProfile(profileDir(*profile))
+	ctx := context.Background()
+	prof, err := profilepkg.Open(ctx, profilepkg.Dir(*profile))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "chromiumgo: %v\n", err)
 		return 1
 	}
-	defer st.Close()
-	ctx := context.Background()
+	defer prof.Close()
+	st := prof.Store
 	switch cmd {
 	case "get":
 		if len(pos) != 1 {
@@ -191,36 +181,6 @@ func splitFlags(args, names []string) (flags, pos []string) {
 		pos = append(pos, a)
 	}
 	return flags, pos
-}
-
-func profileDir(flag string) string {
-	if flag != "" {
-		return flag
-	}
-	if p := os.Getenv("CHROMIUMGO_PROFILE"); p != "" {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".chromiumgo"
-	}
-	return filepath.Join(home, ".chromiumgo")
-}
-
-func openProfile(dir string) (*store.Store, *cache.Cache, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, nil, err
-	}
-	st, err := store.Open(filepath.Join(dir, "chromiumgo.db"))
-	if err != nil {
-		return nil, nil, err
-	}
-	c, err := cache.Open(st.DB())
-	if err != nil {
-		st.Close()
-		return nil, nil, err
-	}
-	return st, c, nil
 }
 
 func writePNG(path string, img image.Image) error {

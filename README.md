@@ -2,7 +2,7 @@
 
 A pure-Go web browser engine shaped like Chromium's process, small enough to grow. This is the first milestone: it fetches a page, builds a DOM, cascades a useful slice of CSS, lays out blocks and inline text, and rasterizes a PNG. WebAssembly modules draw into `<canvas>` through [wazero](https://github.com/tetratelabs/wazero). Profiles (settings, files, and the HTTP cache) live in one CGO-free SQLite database.
 
-It is not a line-by-line port of Chromium. JavaScript and an interactive window are later milestones. See [ROADMAP.md](ROADMAP.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+It is not a line-by-line port of Chromium. JavaScript is the next milestone; the goal it is measured against is joining a Google Meet call. See [ROADMAP.md](ROADMAP.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Build and render
 
@@ -19,6 +19,15 @@ go build -o chromiumgo ./cmd/chromiumgo
 ./chromiumgo config set viewport_width 960
 ./chromiumgo config get user_agent
 ```
+
+## Interactive shell
+
+```bash
+go build -o bin/chromiumgo-shell ./cmd/chromiumgo-shell
+./bin/chromiumgo-shell examples/hello/index.html --scale 2
+```
+
+An X11 window (it also runs on Wayland desktops through XWayland) with back/forward/reload, a URL field, links, history and scrolling. Keys: Ctrl+L focuses the URL field, Alt+Left and Alt+Right move through history, F5 or Ctrl+R reloads, Escape stops a load, and the arrow keys, Space, PageUp/PageDown and Home/End scroll. `--shot out.png` writes one frame without opening a window.
 
 The profile directory defaults to `$CHROMIUMGO_PROFILE` or `~/.chromiumgo`. It contains `chromiumgo.db`.
 
@@ -67,6 +76,11 @@ There is no importable Go module named `store` under [github.com/darianmavgo](ht
 
 ```
 cmd/chromiumgo     headless shell (content_shell)
+cmd/chromiumgo-shell  interactive shell (X11)
+browser            toolbar, history, scrolling, links (no display code)
+ui/x11             X11 window, input
+profiles           opens chromiumgo.db and its fetcher
+tools/jsbench      JS engine benchmark (separate module)
 content            load a URL and produce an image
 net/fetch          http(s) and file
 net/cache          HTTP cache

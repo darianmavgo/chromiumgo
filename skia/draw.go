@@ -8,6 +8,7 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
+	"golang.org/x/image/math/f64"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -46,9 +47,8 @@ func fillPixels(dst *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
 		return
 	}
 	for y := y0; y < y1; y++ {
-		row := dst.Pix[y*dst.Stride:]
-		for x := x0; x < x1; x++ {
-			i := x * 4
+		row := dst.Pix[dst.PixOffset(x0, y):dst.PixOffset(x1, y)]
+		for i := 0; i < len(row); i += 4 {
 			if c.A == 255 {
 				row[i] = c.R
 				row[i+1] = c.G
@@ -66,14 +66,17 @@ func fillPixels(dst *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
 	}
 }
 
-// DrawImage scales src into r. Equal sizes are copied so canvas pixels stay exact.
-// Other sizes use bilinear filtering from golang.org/x/image/draw.
+// DrawImage scales src into r (destination coordinates; dst may be any
+// sub-rectangle of the page, such as the visible viewport). Equal sizes are
+// copied so canvas pixels stay exact; other sizes use bilinear filtering from
+// golang.org/x/image/draw. A partly visible image is scaled as a whole and
+// then clipped, so it is not squashed into the visible part.
 func DrawImage(dst *image.NRGBA, r image.Rectangle, src image.Image) {
-	if dst == nil || src == nil {
+	if dst == nil || src == nil || r.Empty() {
 		return
 	}
-	r = r.Intersect(dst.Bounds())
-	if r.Empty() {
+	vis := r.Intersect(dst.Bounds())
+	if vis.Empty() {
 		return
 	}
 	sb := src.Bounds()
@@ -81,19 +84,24 @@ func DrawImage(dst *image.NRGBA, r image.Rectangle, src image.Image) {
 		return
 	}
 	if sb.Dx() == r.Dx() && sb.Dy() == r.Dy() {
+		sp := sb.Min.Add(vis.Min.Sub(r.Min))
 		if sn, ok := src.(*image.NRGBA); ok {
-			for y := 0; y < r.Dy(); y++ {
-				copy(dst.Pix[(r.Min.Y+y)*dst.Stride+r.Min.X*4:(r.Min.Y+y)*dst.Stride+(r.Min.X+r.Dx())*4],
-					sn.Pix[(sb.Min.Y+y)*sn.Stride+sb.Min.X*4:(sb.Min.Y+y)*sn.Stride+(sb.Min.X+sb.Dx())*4])
+			for y := 0; y < vis.Dy(); y++ {
+				copy(dst.Pix[dst.PixOffset(vis.Min.X, vis.Min.Y+y):dst.PixOffset(vis.Max.X, vis.Min.Y+y)],
+					sn.Pix[sn.PixOffset(sp.X, sp.Y+y):sn.PixOffset(sp.X+vis.Dx(), sp.Y+y)])
 			}
 			return
 		}
-		draw.Draw(dst, r, src, sb.Min, draw.Src)
+		draw.Draw(dst, vis, src, sp, draw.Src)
 		return
 	}
-	tmp := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-	xdraw.BiLinear.Scale(tmp, tmp.Bounds(), src, sb, draw.Src, nil)
-	draw.Draw(dst, r, tmp, image.Point{}, draw.Src)
+	// One affine map from source to the whole of r, drawn only into the
+	// visible part: the pixels are the same however much of r is visible.
+	s2d := f64.Aff3{
+		float64(r.Dx()) / float64(sb.Dx()), 0, float64(r.Min.X) - float64(sb.Min.X)*float64(r.Dx())/float64(sb.Dx()),
+		0, float64(r.Dy()) / float64(sb.Dy()), float64(r.Min.Y) - float64(sb.Min.Y)*float64(r.Dy())/float64(sb.Dy()),
+	}
+	xdraw.BiLinear.Transform(dst.SubImage(vis).(*image.NRGBA), s2d, src, sb, draw.Src, nil)
 }
 
 // DrawText draws s with its baseline at (x, baseline), matching GoFar's

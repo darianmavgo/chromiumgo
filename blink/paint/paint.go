@@ -14,40 +14,41 @@ import (
 // Paint rasterizes root. The image is at least minWidth CSS pixels wide
 // and tall enough for the border box, including overflow.
 func Paint(root *layout.Box, minWidth float64) *image.NRGBA {
-	w, h := 1.0, 1.0
-	if minWidth > w {
-		w = minWidth
-	}
-	extent(root, &w, &h)
+	w, h := root.Extent()
+	w, h = math.Max(w, math.Max(minWidth, 1)), math.Max(h, 1)
 	dst := image.NewNRGBA(image.Rect(0, 0, int(math.Ceil(w)), int(math.Ceil(h))))
-	skia.Fill(dst, dst.Bounds(), pageBackground(root))
-	paintBox(dst, root)
+	PaintInto(dst, root)
 	return dst
 }
 
-func extent(b *layout.Box, w, h *float64) {
-	if b == nil {
-		return
+// PaintInto paints the part of the page that dst's bounds cover, in document
+// coordinates: a viewport scrolled to y has bounds starting at (0, y).
+// Pixels outside the page get the page background.
+func PaintInto(dst *image.NRGBA, root *layout.Box) { PaintScaled(dst, root, 1) }
+
+// PaintScaled paints at scale device pixels per CSS pixel. dst's bounds are
+// in device pixels: a viewport scrolled to CSS y starts at (0, y*scale).
+func PaintScaled(dst *image.NRGBA, root *layout.Box, scale float64) {
+	if scale <= 0 {
+		scale = 1
 	}
-	if b.X+b.W > *w {
-		*w = b.X + b.W
-	}
-	if b.Y+b.H > *h {
-		*h = b.Y + b.H
-	}
-	for _, ln := range b.Lines {
-		if ln.Y+ln.H > *h {
-			*h = ln.Y + ln.H
-		}
-		for _, r := range ln.Runs {
-			if r.X+r.W > *w {
-				*w = r.X + r.W
-			}
-		}
-	}
-	for _, c := range b.Children {
-		extent(c, w, h)
-	}
+	skia.Fill(dst, dst.Bounds(), pageBackground(root))
+	p := painter{dst: dst, s: scale}
+	p.box(root)
+}
+
+type painter struct {
+	dst *image.NRGBA
+	s   float64
+}
+
+func (p painter) rect(x, y, w, h float64, c color.NRGBA) {
+	x0, y0 := math.Round(x*p.s), math.Round(y*p.s)
+	skia.FillRect(p.dst, x0, y0, math.Round((x+w)*p.s)-x0, math.Round((y+h)*p.s)-y0, c)
+}
+
+func (p painter) image(x0, y0, x1, y1 float64, img image.Image) {
+	skia.DrawImage(p.dst, image.Rect(int(math.Floor(x0*p.s)), int(math.Floor(y0*p.s)), int(math.Ceil(x1*p.s)), int(math.Ceil(y1*p.s))), img)
 }
 
 func pageBackground(root *layout.Box) color.NRGBA {
@@ -75,38 +76,36 @@ func pageBackground(root *layout.Box) color.NRGBA {
 	return white
 }
 
-func paintBox(dst *image.NRGBA, b *layout.Box) {
+func (p painter) box(b *layout.Box) {
 	if b == nil {
 		return
 	}
 	if b.Style != nil && b.Style.HasBG {
-		skia.FillRect(dst, b.X, b.Y, b.W, b.H, b.Style.Background)
+		p.rect(b.X, b.Y, b.W, b.H, b.Style.Background)
 	}
-	paintBorder(dst, b)
+	p.border(b)
 	if b.Image != nil && b.ContentW > 0 && b.ContentH > 0 {
-		x0 := int(math.Floor(b.X + b.BorderW[3] + b.Pad[3]))
-		y0 := int(math.Floor(b.Y + b.BorderW[0] + b.Pad[0]))
-		x1 := x0 + int(math.Round(b.ContentW))
-		y1 := y0 + int(math.Round(b.ContentH))
-		skia.DrawImage(dst, image.Rect(x0, y0, x1, y1), b.Image)
+		x0 := math.Floor(b.X + b.BorderW[3] + b.Pad[3])
+		y0 := math.Floor(b.Y + b.BorderW[0] + b.Pad[0])
+		p.image(x0, y0, x0+math.Round(b.ContentW), y0+math.Round(b.ContentH), b.Image)
 	}
 	for _, ln := range b.Lines {
 		for _, r := range ln.Runs {
 			if r.Img != nil {
-				skia.DrawImage(dst, image.Rect(int(math.Floor(r.X)), int(math.Floor(ln.Y)), int(math.Ceil(r.X+r.ImgW)), int(math.Ceil(ln.Y+r.ImgH))), r.Img)
+				p.image(math.Floor(r.X), math.Floor(ln.Y), math.Ceil(r.X+r.ImgW), math.Ceil(ln.Y+r.ImgH), r.Img)
 				continue
 			}
 			if r.Text != "" {
-				skia.DrawText(dst, r.Face, r.Text, r.X, ln.Baseline, r.Color)
+				skia.DrawText(p.dst, r.Face.Scaled(p.s), r.Text, r.X*p.s, math.Round(ln.Baseline*p.s), r.Color)
 			}
 		}
 	}
 	for _, c := range b.Children {
-		paintBox(dst, c)
+		p.box(c)
 	}
 }
 
-func paintBorder(dst *image.NRGBA, b *layout.Box) {
+func (p painter) border(b *layout.Box) {
 	if b.Style == nil {
 		return
 	}
@@ -116,15 +115,15 @@ func paintBorder(dst *image.NRGBA, b *layout.Box) {
 	}
 	bt, br, bb, bl := b.BorderW[0], b.BorderW[1], b.BorderW[2], b.BorderW[3]
 	if bt > 0 {
-		skia.FillRect(dst, b.X, b.Y, b.W, bt, col)
+		p.rect(b.X, b.Y, b.W, bt, col)
 	}
 	if bb > 0 {
-		skia.FillRect(dst, b.X, b.Y+b.H-bb, b.W, bb, col)
+		p.rect(b.X, b.Y+b.H-bb, b.W, bb, col)
 	}
 	if bl > 0 {
-		skia.FillRect(dst, b.X, b.Y+bt, bl, b.H-bt-bb, col)
+		p.rect(b.X, b.Y+bt, bl, b.H-bt-bb, col)
 	}
 	if br > 0 {
-		skia.FillRect(dst, b.X+b.W-br, b.Y+bt, br, b.H-bt-bb, col)
+		p.rect(b.X+b.W-br, b.Y+bt, br, b.H-bt-bb, col)
 	}
 }

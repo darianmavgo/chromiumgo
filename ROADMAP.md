@@ -44,9 +44,13 @@ Not in this pass: margin collapsing, floats, flex, grid, absolute positioning, t
 
 `v8/wasm` loads a module referenced by `<script type="application/wasm" src data-canvas>`. Host functions `canvas.fill_rect` and `canvas.clear` draw into that canvas's bitmap, which layout paints as a replaced element. `examples/hello/draw.wat` is the source; `draw.wasm` is what the page runs (`go run gen.go` regenerates both).
 
-## M9 Interactive shell — not started
+## M9 Interactive shell — done (X11)
 
-No window, URL bar, scrolling, or session history. The headless `render` / `config` CLI is the shell for milestones 1–8 so the default build stays CGO-free and does not need a display. An interactive UI should stay optional (build tag or a separate command) so headless CI does not grow a GUI dependency. GoFar's Gio window is tied to godeep's kernel and is not reused here.
+`cmd/chromiumgo-shell` opens an X11 window (pure Go through `jezek/xgb`, which works over XWayland). It has back, forward, reload/stop, a URL field (Ctrl+L, editing, Enter, Escape), link clicks with hit testing, same-document `#fragment` links, session history that keeps each entry's scroll position, wheel and keyboard scrolling, async loads that can be stopped, an error page, and HiDPI through a device scale factor (`--scale`, `$CHROMIUMGO_SCALE`, the `device_scale` setting). Only the visible part of the page is painted.
+
+The state lives in `browser`, which has no display code and is tested headless (`browser_test.go`: history, links, fragments, URL editing, stop, resize, at scale 1 and 2). The window was checked by hand on 2026-12-17 on Hyprland/XWayland at scale 2, driven with synthetic X events and screenshots: typing a URL, clicking a link with a fragment, `#top`, the wheel, Alt+Left twice, then Alt+Right. `--shot out.png` renders one frame without a window.
+
+Not yet: tabs, text selection, the clipboard (paste works through `Browser.Paste`, but nothing calls it), a pointer cursor over links, find in page, a Wayland-native or godeep window. Pages still lay out as they did in M6, so most real sites look wrong until flex, positioning and the rest of CSS arrive.
 
 ## M10 JavaScript & DOM APIs, events, conformance — not started
 

@@ -6,6 +6,7 @@ package content
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"net/url"
@@ -39,31 +40,71 @@ type Result struct {
 	Warnings []string
 }
 
+// Page is a loaded document: its DOM, the computed styles of every element,
+// and the decoded images and canvases. Layout runs per viewport width.
+type Page struct {
+	URL      string // after redirects
+	Doc      *dom.Node
+	Base     *url.URL
+	Styles   map[*dom.Node]*css.Style
+	Replaced map[*dom.Node]image.Image
+	Title    string
+	Warnings []string
+	fonts    *skia.Fonts
+}
+
 // Render loads raw (an http(s) URL, a file URL, or a filesystem path) and
 // returns a PNG-ready image.
 func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
-	abs, err := NormalizeURL(raw)
+	p, err := Load(ctx, raw, opt.Fetcher)
 	if err != nil {
 		return nil, err
-	}
-	u, err := url.Parse(abs)
-	if err != nil {
-		return nil, err
-	}
-	f := opt.Fetcher
-	if f == nil {
-		f = fetch.New()
 	}
 	width := opt.ViewportWidth
 	if width <= 0 {
 		width = DefaultViewport
 	}
+	return &Result{URL: p.URL, Warnings: p.Warnings, Image: paint.Paint(p.Layout(width), width)}, nil
+}
 
-	res, err := f.Get(ctx, abs)
+// Layout lays the page out at the given viewport width.
+func (p *Page) Layout(width float64) *layout.Box {
+	return layout.Layout(p.Doc, p.Styles, p.Replaced, p.fonts, width)
+}
+
+// Load fetches raw and everything the page needs to be laid out: style
+// sheets, images, and WebAssembly canvases. f may be nil.
+func Load(ctx context.Context, raw string, f *fetch.Fetcher) (*Page, error) {
+	abs, err := NormalizeURL(raw)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := dom.ParseString(string(res.Body))
+	if f == nil {
+		f = fetch.New()
+	}
+	res, err := f.Get(ctx, abs)
+	var se *fetch.StatusError
+	if err != nil && !(errors.As(err, &se) && res != nil && len(res.Body) > 0) {
+		return nil, err // an HTTP error with a body shows the server's page, like a browser
+	}
+	if res.URL != "" {
+		abs = res.URL
+	}
+	return LoadHTML(ctx, abs, string(res.Body), f)
+}
+
+// LoadHTML builds a Page from markup already in hand, as if it had been
+// fetched from pageURL (which resolves its links and subresources).
+func LoadHTML(ctx context.Context, pageURL, markup string, f *fetch.Fetcher) (*Page, error) {
+	abs := pageURL
+	if f == nil {
+		f = fetch.New()
+	}
+	u, err := url.Parse(abs)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := dom.ParseString(markup)
 	if err != nil {
 		return nil, fmt.Errorf("content: parse: %w", err)
 	}
@@ -76,14 +117,17 @@ func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
 		}
 	}
 
-	out := &Result{URL: abs}
+	out := &Page{URL: abs, Doc: doc, Base: base, Replaced: map[*dom.Node]image.Image{}, fonts: skia.NewFonts()}
+	if t := doc.First("title"); t != nil {
+		out.Title = strings.Join(strings.Fields(t.TextContent()), " ")
+	}
 	var sheets []string
-	replaced := map[*dom.Node]image.Image{}
+	replaced := out.Replaced
 	var wasmErr error
 
 	var walk func(*dom.Node)
 	walk = func(n *dom.Node) {
-		if n == nil {
+		if n == nil || ctx.Err() != nil {
 			return
 		}
 		switch n.Tag {
@@ -125,6 +169,9 @@ func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
 		}
 	}
 	walk(doc)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if wasmErr != nil {
 		return nil, wasmErr
 	}
@@ -134,10 +181,22 @@ func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
 	for _, sheet := range sheets {
 		rules = append(rules, css.Parse(sheet, css.OriginAuthor, &order)...)
 	}
-	styles := css.Apply(doc, rules)
-	box := layout.Layout(doc, styles, replaced, skia.NewFonts(), width)
-	out.Image = paint.Paint(box, width)
+	out.Styles = css.Apply(doc, rules)
 	return out, nil
+}
+
+// Resolve makes ref absolute against the page's base URL. An http(s) page
+// may not reach file: URLs.
+func (p *Page) Resolve(ref string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(ref))
+	if err != nil {
+		return "", err
+	}
+	abs := p.Base.ResolveReference(u)
+	if abs.Scheme == "file" && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
+		return "", fmt.Errorf("blocked file URL from %s", p.Base.Scheme)
+	}
+	return abs.String(), nil
 }
 
 func runWasm(ctx context.Context, doc, script *dom.Node, base *url.URL, f *fetch.Fetcher, replaced map[*dom.Node]image.Image) error {
