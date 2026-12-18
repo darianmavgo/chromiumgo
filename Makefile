@@ -1,4 +1,4 @@
-.PHONY: test darwin-engine macos macos-run macos-test
+.PHONY: test darwin-engine macos macos-run macos-test watch
 
 test:
 	CGO_ENABLED=0 go build ./...
@@ -16,3 +16,6 @@ macos-run:
 
 macos-test:
 	./mac-app/bin/test
+
+watch:
+	./tools/devloop watch

@@ -1,5 +1,6 @@
 /chromiumgo
 /bin/
+/tmp/
 /out.png
 /profile/
 .chromiumgo/

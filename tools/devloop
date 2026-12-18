@@ -39,6 +39,17 @@ case "$cmd" in
   run)
     exec ./mac-app/bin/run "$@"
     ;;
+  watch)
+    AIR_BIN="$(command -v air || true)"
+    if [[ -z "$AIR_BIN" && -x "$HOME/go/bin/air" ]]; then
+      AIR_BIN="$HOME/go/bin/air"
+    fi
+    if [[ -z "$AIR_BIN" ]]; then
+      echo "devloop watch: air not found. Install with: go install github.com/air-verse/air@latest" >&2
+      exit 1
+    fi
+    exec "$AIR_BIN" -c "$ROOT/.air.toml" "$@"
+    ;;
   go)
     exec env CGO_ENABLED=0 go "$@"
     ;;
@@ -75,6 +86,7 @@ usage: ./tools/devloop <command> [args...]
   test [packages...]           Run CGO_ENABLED=0 go build ./... and go test -count=1
   build                        Build mac-app/build/ChromiumGo.app
   run                          Build and launch ChromiumGo.app
+  watch                        Hot-reload ChromiumGo.app on .go/.js/.swift saves via air
 EOF
     exit 2
     ;;

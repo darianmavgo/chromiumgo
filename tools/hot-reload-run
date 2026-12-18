@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Foreground launcher for `air` hot reload.
+# Runs ChromiumGo.app directly so `air` can send SIGINT/SIGTERM on rebuild,
+# allowing chromiumgo-engine to flush open tabs to SQLite for automatic session restore.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SWIFT_BIN="$ROOT/mac-app/build/ChromiumGo.app/Contents/MacOS/ChromiumGo"
+
+if [[ ! -x "$SWIFT_BIN" ]]; then
+  "$ROOT/mac-app/bin/build"
+fi
+
+exec "$SWIFT_BIN" "$@"

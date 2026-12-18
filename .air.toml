@@ -1,0 +1,29 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "./tools/hot-reload-build"
+  bin = "./tools/hot-reload-run"
+  delay = 400
+  include_ext = ["go", "js", "swift", "css"]
+  exclude_dir = ["bin", "tmp", "mac-app/.build", "mac-app/build", ".git", "experiments"]
+  exclude_regex = ["_test\\.go$"]
+  exclude_unchanged = true
+  follow_symlink = false
+  kill_delay = "800ms"
+  send_interrupt = true
+  stop_on_error = true
+  log = "tmp/air-build.log"
+
+[log]
+  time = true
+  main_only = false
+
+[color]
+  main = "cyan"
+  watcher = "magenta"
+  build = "yellow"
+  runner = "green"
+
+[misc]
+  clean_on_exit = true

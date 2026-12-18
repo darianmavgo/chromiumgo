@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Fast incremental build for `air` hot reload:
+# - Rebuilds only the pure-Go chromiumgo-engine (~0.8s) when Swift sources haven't changed.
+# - Falls back to full mac-app/bin/build when ChromiumGo.app is missing or any .swift file is newer.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+APP="$ROOT/mac-app/build/ChromiumGo.app"
+SWIFT_BIN="$APP/Contents/MacOS/ChromiumGo"
+ENGINE_BIN="$APP/Contents/Helpers/chromiumgo-engine"
+
+need_full=0
+if [[ ! -x "$SWIFT_BIN" ]] || [[ ! -x "$ENGINE_BIN" ]]; then
+  need_full=1
+elif [[ -n "$(find "$ROOT/mac-app/Sources" -name '*.swift' -newer "$SWIFT_BIN" 2>/dev/null | head -n 1)" ]]; then
+  need_full=1
+fi
+
+if [[ "$need_full" -eq 1 ]]; then
+  echo "[hot-reload] Swift changed or app missing -> full mac-app build"
+  exec ./mac-app/bin/build
+fi
+
+arch="$(uname -m)"
+if [[ "$arch" == "x86_64" ]]; then
+  goarch="amd64"
+else
+  goarch="arm64"
+fi
+
+commit="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+if ! git diff --quiet 2>/dev/null; then
+  commit="${commit}+"
+fi
+
+echo "[hot-reload] rebuilding pure-Go engine ($commit)..."
+CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -trimpath \
+  -ldflags "-X github.com/darianmavgo/chromiumgo/browser.BuildCommit=$commit" \
+  -o "$ENGINE_BIN" ./cmd/chromiumgo-engine
+codesign --force --sign - "$ENGINE_BIN" >/dev/null 2>&1 || true
+echo "[hot-reload] engine ready -> $ENGINE_BIN"
