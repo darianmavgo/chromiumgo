@@ -50,4 +50,4 @@ No window, URL bar, scrolling, or session history. The headless `render` / `conf
 
 ## M10 JavaScript & DOM APIs, events, conformance — not started
 
-No JavaScript execution, no DOM events, no WPT (or Acid2) harness. [goja](https://github.com/dop251/goja) is the candidate pure-Go engine; GoFar already uses it for a smaller DOM (`apps/gofar/script.go`). GoFar's engine README describes a CSS 2.1 reftest plan against web-platform-tests, but that engine cannot paint yet and has not run the suite. A conformance subset belongs here after the layout subset is wide enough to make failures meaningful.
+No JavaScript execution, no DOM events, no WPT (or Acid2) harness. The engine is [modernc.org/quickjs](https://pkg.go.dev/modernc.org/quickjs) (pure Go, ES2023), chosen by `tools/jsbench` against goja and QuickJS-on-wazero using Google Meet's real bundle. GoFar's engine README describes a CSS 2.1 reftest plan against web-platform-tests, but that engine cannot paint yet and has not run the suite. A conformance subset belongs here after the layout subset is wide enough to make failures meaningful.
