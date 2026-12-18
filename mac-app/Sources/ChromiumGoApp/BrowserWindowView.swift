@@ -72,6 +72,9 @@ struct BrowserWindowView: View {
         .onChange(of: store.focusOmniboxSignal) { _, _ in
             omniboxFocused = true
             selectedSuggestion = -1
+            DispatchQueue.main.async {
+                NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+            }
         }
         .onChange(of: store.isEditingOmnibox) { _, editing in
             if !editing && omniboxFocused {
@@ -180,7 +183,7 @@ struct BrowserWindowView: View {
             }
             .buttonStyle(.borderless)
             .disabled(!(store.activeTab?.canGoBack ?? false))
-            .help("Back (⌘[)")
+            .help("Back (⌘[ or ⌘←)")
 
             Button { store.forward() } label: {
                 Image(systemName: "chevron.right")
@@ -188,14 +191,14 @@ struct BrowserWindowView: View {
             }
             .buttonStyle(.borderless)
             .disabled(!(store.activeTab?.canGoForward ?? false))
-            .help("Forward (⌘])")
+            .help("Forward (⌘] or ⌘→)")
 
             Button { store.reloadOrStop() } label: {
                 Image(systemName: store.activeTab?.loading == true ? "xmark" : "arrow.clockwise")
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless)
-            .help(store.activeTab?.loading == true ? "Stop" : "Reload (⌘R)")
+            .help(store.activeTab?.loading == true ? "Stop (⌘. or Esc)" : "Reload (⌘R)")
 
             // Omnibox
             HStack(spacing: 6) {
@@ -258,6 +261,24 @@ struct BrowserWindowView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(omniboxFocused ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: omniboxFocused ? 2 : 1)
             )
+
+            if abs(store.zoom - 1.0) > 0.005 {
+                Button {
+                    store.zoomReset()
+                } label: {
+                    Text("\(Int((store.zoom * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Reset Zoom to 100% (⌘0)")
+            }
 
             if !store.buildCommit.isEmpty {
                 Text(store.buildCommit)
@@ -411,7 +432,25 @@ struct BrowserWindowView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(Color(red: 0.580, green: 0.639, blue: 0.722))
                 }
-                if !store.buildCommit.isEmpty {
+                if abs(store.zoom - 1.0) > 0.005 {
+                Button {
+                    store.zoomReset()
+                } label: {
+                    Text("\(Int((store.zoom * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Reset Zoom to 100% (⌘0)")
+            }
+
+            if !store.buildCommit.isEmpty {
                     Text("commit \(store.buildCommit)")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(Color(red: 0.490, green: 0.827, blue: 0.988).opacity(0.85))

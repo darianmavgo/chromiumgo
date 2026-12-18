@@ -13,10 +13,15 @@ public enum HostMethod {
     public static let stateGet = "state.get"
     public static let tabNew = "tab.new"
     public static let tabClose = "tab.close"
+    public static let tabReopen = "tab.reopen"
+    public static let tabDuplicate = "tab.duplicate"
     public static let tabSelect = "tab.select"
     public static let tabSelectIndex = "tab.select_index"
     public static let tabNext = "tab.next"
     public static let tabPrev = "tab.prev"
+    public static let zoomIn = "zoom.in"
+    public static let zoomOut = "zoom.out"
+    public static let zoomReset = "zoom.reset"
     public static let navGo = "nav.go"
     public static let navBack = "nav.back"
     public static let navForward = "nav.forward"
@@ -99,6 +104,7 @@ public struct BrowserState: Codable, Sendable, Equatable {
     public var viewportW: Int
     public var viewportH: Int
     public var scale: Double
+    public var zoom: Double?
     public var buildCommit: String?
 
     enum CodingKeys: String, CodingKey {
@@ -109,6 +115,7 @@ public struct BrowserState: Codable, Sendable, Equatable {
         case viewportW = "viewport_w"
         case viewportH = "viewport_h"
         case scale
+        case zoom
         case buildCommit = "build_commit"
     }
 
@@ -159,6 +166,10 @@ public struct TabResult: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case tabID = "tab_id"
     }
+}
+
+public struct ZoomResult: Codable, Sendable, Equatable {
+    public var zoom: Double
 }
 
 public struct HoverResult: Codable, Sendable, Equatable {

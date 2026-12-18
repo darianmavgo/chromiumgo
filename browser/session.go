@@ -43,6 +43,7 @@ type StateSnapshot struct {
 	ViewportW   int       `json:"viewport_w"`
 	ViewportH   int       `json:"viewport_h"`
 	Scale       float64   `json:"scale"`
+	Zoom        float64   `json:"zoom,omitempty"`
 	BuildCommit string    `json:"build_commit,omitempty"`
 }
 
@@ -173,10 +174,12 @@ type Session struct {
 	cssW, cssH int
 	dw, dh     int
 	scale      float64
+	zoom       float64
 	frameBuf   *image.NRGBA
 
-	tabs     []*Tab
-	active   int // index in tabs
+	tabs       []*Tab
+	closedTabs []string
+	active     int // index in tabs
 	nextID   int
 	loads    chan TabLoadResult
 	hoverURL string
@@ -222,6 +225,7 @@ func NewSession(ctx context.Context, f *fetch.Fetcher, st *store.Store, cssW, cs
 		dw:             max(int(math.Round(float64(cssW)*scale)), 1),
 		dh:             max(int(math.Round(float64(cssH)*scale)), 1),
 		scale:          scale,
+		zoom:           1.0,
 		loads:          make(chan TabLoadResult, 16),
 		cursor:         "default",
 		dirtyFrame:     true,
@@ -293,6 +297,12 @@ func (s *Session) CloseTab(tabID int) bool {
 		return false
 	}
 	t := s.tabs[idx]
+	if u := t.url(); u != "" && u != URLNewTab {
+		s.closedTabs = append(s.closedTabs, u)
+		if len(s.closedTabs) > 25 {
+			s.closedTabs = s.closedTabs[len(s.closedTabs)-25:]
+		}
+	}
 	s.stopTab(t)
 	if t.Page != nil {
 		_ = t.Page.Close()
@@ -356,6 +366,94 @@ func (s *Session) PrevTab() {
 		return
 	}
 	s.SelectTabIndex((s.active - 1 + len(s.tabs)) % len(s.tabs))
+}
+
+// ReopenClosedTab reopens the most recently closed tab (Cmd+Shift+T).
+func (s *Session) ReopenClosedTab() *Tab {
+	if len(s.closedTabs) == 0 {
+		return nil
+	}
+	u := s.closedTabs[len(s.closedTabs)-1]
+	s.closedTabs = s.closedTabs[:len(s.closedTabs)-1]
+	return s.NewTab(u, true)
+}
+
+// DuplicateTab opens a new active tab at the same URL as tabID (0 = active).
+func (s *Session) DuplicateTab(tabID int) *Tab {
+	t := s.TabByID(tabID)
+	if t == nil {
+		return nil
+	}
+	return s.NewTab(t.url(), true)
+}
+
+var chromeZoomLevels = []float64{
+	0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90,
+	1.00, 1.10, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00,
+}
+
+func (s *Session) effectiveZoom() float64 {
+	if s.zoom <= 0 {
+		return 1.0
+	}
+	return s.zoom
+}
+
+func (s *Session) layoutW() float64 {
+	return float64(s.cssW) / s.effectiveZoom()
+}
+
+func (s *Session) layoutH() float64 {
+	return float64(s.cssH) / s.effectiveZoom()
+}
+
+// Zoom returns the current page zoom factor (1.0 = 100%).
+func (s *Session) Zoom() float64 { return s.effectiveZoom() }
+
+func (s *Session) setZoom(z float64) float64 {
+	if z < chromeZoomLevels[0] {
+		z = chromeZoomLevels[0]
+	}
+	if z > chromeZoomLevels[len(chromeZoomLevels)-1] {
+		z = chromeZoomLevels[len(chromeZoomLevels)-1]
+	}
+	if math.Abs(z-s.effectiveZoom()) < 0.0001 {
+		return s.effectiveZoom()
+	}
+	s.zoom = z
+	if t := s.ActiveTab(); t != nil {
+		s.relayoutTab(t)
+	}
+	s.dirtyFrame = true
+	s.dirtyState = true
+	return s.zoom
+}
+
+// ZoomIn steps page zoom up to the next Chrome zoom level (Cmd++ / Cmd+=).
+func (s *Session) ZoomIn() float64 {
+	cur := s.effectiveZoom()
+	for _, lvl := range chromeZoomLevels {
+		if lvl > cur+0.001 {
+			return s.setZoom(lvl)
+		}
+	}
+	return s.setZoom(chromeZoomLevels[len(chromeZoomLevels)-1])
+}
+
+// ZoomOut steps page zoom down to the previous Chrome zoom level (Cmd+-).
+func (s *Session) ZoomOut() float64 {
+	cur := s.effectiveZoom()
+	for i := len(chromeZoomLevels) - 1; i >= 0; i-- {
+		if chromeZoomLevels[i] < cur-0.001 {
+			return s.setZoom(chromeZoomLevels[i])
+		}
+	}
+	return s.setZoom(chromeZoomLevels[0])
+}
+
+// ZoomReset resets page zoom to 100% (Cmd+0).
+func (s *Session) ZoomReset() float64 {
+	return s.setZoom(1.0)
 }
 
 // NavigateTab resolves rawInput through the Omnibox and loads it in tabID (0 = active).
@@ -434,8 +532,8 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 	t.Pending, t.PendKnd = e, kind
 	s.dirtyState = true
 
-	width := float64(s.cssW)
-	height := float64(s.cssH)
+	width := s.layoutW()
+	height := s.layoutH()
 	f := s.fetcher
 	st := s.store
 	histCopy := s.history.list()
@@ -563,9 +661,10 @@ func (s *Session) relayoutTab(t *Tab) {
 	if t == nil || t.Page == nil {
 		return
 	}
-	if float64(s.cssW) != t.BoxW || t.Box == nil {
-		t.Box = t.Page.LayoutFocused(float64(s.cssW), t.Focused)
-		t.BoxW = float64(s.cssW)
+	w := s.layoutW()
+	if w != t.BoxW || t.Box == nil {
+		t.Box = t.Page.LayoutFocused(w, t.Focused)
+		t.BoxW = w
 		_, t.DocH = t.Box.Extent()
 	}
 	s.clampTabScroll(t)
@@ -575,8 +674,9 @@ func (s *Session) refreshTabLayout(t *Tab) {
 	if t == nil || t.Page == nil {
 		return
 	}
-	t.Box = t.Page.LayoutFocused(float64(s.cssW), t.Focused)
-	t.BoxW = float64(s.cssW)
+	w := s.layoutW()
+	t.Box = t.Page.LayoutFocused(w, t.Focused)
+	t.BoxW = w
 	_, t.DocH = t.Box.Extent()
 	s.clampTabScroll(t)
 	s.dirtyFrame = true
@@ -681,7 +781,7 @@ func (s *Session) maxScroll(t *Tab) float64 {
 	if t == nil {
 		return 0
 	}
-	return math.Max(0, t.DocH-float64(s.cssH))
+	return math.Max(0, t.DocH-s.layoutH())
 }
 
 func (s *Session) clampTabScroll(t *Tab) {
@@ -710,14 +810,14 @@ func (s *Session) scrollTabToID(t *Tab, id string) bool {
 	return false
 }
 
-// Scroll scrolls the active tab vertically by dy CSS pixels (positive = down).
+// Scroll scrolls the active tab vertically by dy viewport CSS pixels (positive = down).
 func (s *Session) Scroll(dy float64) {
 	t := s.ActiveTab()
 	if t == nil {
 		return
 	}
 	prev := t.ScrollY
-	t.ScrollY = math.Round(math.Min(math.Max(0, t.ScrollY+dy), s.maxScroll(t)))
+	t.ScrollY = math.Round(math.Min(math.Max(0, t.ScrollY+dy/s.effectiveZoom()), s.maxScroll(t)))
 	if t.ScrollY != prev {
 		s.dirtyFrame = true
 		s.dirtyState = true
@@ -730,7 +830,8 @@ func (s *Session) Hover(cssX, cssY float64) (linkURL, cursor string) {
 	t := s.ActiveTab()
 	cursor = "default"
 	if t != nil && t.Box != nil && t.Page != nil {
-		n := t.Box.HitTest(cssX, cssY+t.ScrollY)
+		z := s.effectiveZoom()
+		n := t.Box.HitTest(cssX/z, cssY/z+t.ScrollY)
 		if a := closestLink(n); a != nil {
 			if u, err := t.Page.Resolve(a.Get("href")); err == nil {
 				linkURL = u
@@ -848,6 +949,9 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 	if t == nil || t.Box == nil || t.Page == nil {
 		return
 	}
+	z := s.effectiveZoom()
+	cssX /= z
+	cssY /= z
 	n := t.Box.HitTest(cssX, cssY+t.ScrollY)
 	if n == nil {
 		s.setFocus(t, nil)
@@ -1167,10 +1271,22 @@ func (s *Session) submitNativeForm(t *Tab, form, submitter *dom.Node) {
 	s.startTab(t, Entry{URL: u.String()}, loadNew)
 }
 
+func deleteLastWord(s string) string {
+	rs := []rune(s)
+	i := len(rs)
+	for i > 0 && (rs[i-1] == ' ' || rs[i-1] == '\t') {
+		i--
+	}
+	for i > 0 && rs[i-1] != ' ' && rs[i-1] != '\t' && rs[i-1] != '/' && rs[i-1] != '.' && rs[i-1] != '-' {
+		i--
+	}
+	return string(rs[:i])
+}
+
 // KeyPress handles focused form input typing, Tab focus cycling, and navigation shortcuts.
 func (s *Session) KeyPress(k Key) {
 	t := s.ActiveTab()
-	if t != nil && t.Page != nil && k.Name == "Tab" && !k.Ctrl && !k.Alt {
+	if t != nil && t.Page != nil && k.Name == "Tab" && !k.Ctrl && !k.Alt && !k.Meta {
 		inputs := focusableInputs(t.Page.Doc)
 		if len(inputs) > 0 {
 			idx := -1
@@ -1193,12 +1309,12 @@ func (s *Session) KeyPress(k Key) {
 			return
 		}
 	}
-	if t != nil && t.Focused != nil && t.Page != nil && !k.Ctrl && !k.Alt {
-		if k.Name == "Escape" {
+	if t != nil && t.Focused != nil && t.Page != nil {
+		if k.Name == "Escape" && !k.Ctrl && !k.Alt && !k.Meta {
 			s.setFocus(t, nil)
 			return
 		}
-		if k.Name == "Enter" {
+		if k.Name == "Enter" && !k.Ctrl && !k.Alt && !k.Meta {
 			form := closestForm(t.Focused)
 			shouldSubmit := form != nil
 			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
@@ -1239,13 +1355,28 @@ func (s *Session) KeyPress(k Key) {
 		changed := false
 		keyName := k.Name
 		switch {
-		case k.Name == "Backspace":
+		case (k.Name == "Backspace" && k.Meta) || (k.Ctrl && !k.Meta && (k.Rune == 'u' || k.Rune == 'U')):
+			if len(cur) > 0 {
+				cur = ""
+				keyName = "Backspace"
+				changed = true
+			}
+		case (k.Name == "Backspace" && k.Alt) || (k.Ctrl && !k.Meta && (k.Rune == 'w' || k.Rune == 'W')):
+			if len(cur) > 0 {
+				next := deleteLastWord(cur)
+				if next != cur {
+					cur = next
+					keyName = "Backspace"
+					changed = true
+				}
+			}
+		case k.Name == "Backspace" && !k.Ctrl && !k.Alt && !k.Meta:
 			if len(cur) > 0 {
 				rs := []rune(cur)
 				cur = string(rs[:len(rs)-1])
 				changed = true
 			}
-		case k.Rune >= 32:
+		case k.Rune >= 32 && !k.Ctrl && !k.Alt && !k.Meta:
 			cur += string(k.Rune)
 			keyName = string(k.Rune)
 			changed = true
@@ -1266,52 +1397,68 @@ func (s *Session) KeyPress(k Key) {
 			s.refreshTabLayout(t)
 			return
 		}
+		// While focused in a text input, do not trigger single-key or Cmd+Arrow navigation.
+		if !k.Ctrl && !k.Meta && !k.Alt {
+			return
+		}
+		if k.Meta && (k.Name == "Left" || k.Name == "Right" || k.Name == "Up" || k.Name == "Down") {
+			return
+		}
 	}
 
+	mod := k.Ctrl || k.Meta
 	page := float64(s.cssH) - lineStep
 	switch {
-	case (k.Ctrl) && (k.Rune == 't' || k.Rune == 'T'):
+	case mod && k.Shift && (k.Rune == 't' || k.Rune == 'T'):
+		s.ReopenClosedTab()
+	case mod && !k.Shift && (k.Rune == 't' || k.Rune == 'T'):
 		s.NewTab(URLNewTab, true)
-	case (k.Ctrl) && (k.Rune == 'w' || k.Rune == 'W'):
+	case mod && (k.Rune == 'w' || k.Rune == 'W'):
 		if t != nil {
 			s.CloseTab(t.ID)
 		}
-	case (k.Ctrl && (k.Rune == 'r' || k.Rune == 'R')) || k.Name == "F5":
+	case (mod && (k.Rune == 'r' || k.Rune == 'R')) || k.Name == "F5":
 		if t != nil {
 			s.Reload(t.ID)
 		}
-	case k.Alt && k.Name == "Left":
+	case mod && (k.Rune == '=' || k.Rune == '+'):
+		s.ZoomIn()
+	case mod && k.Rune == '-':
+		s.ZoomOut()
+	case mod && k.Rune == '0':
+		s.ZoomReset()
+	case (k.Meta && !k.Alt && k.Name == "Left") || (k.Alt && !k.Meta && k.Name == "Left"):
 		if t != nil {
 			s.Back(t.ID)
 		}
-	case k.Alt && k.Name == "Right":
+	case (k.Meta && !k.Alt && k.Name == "Right") || (k.Alt && !k.Meta && k.Name == "Right"):
 		if t != nil {
 			s.Forward(t.ID)
 		}
-	case k.Name == "Escape":
+	case k.Name == "Escape" || (k.Meta && k.Rune == '.'):
 		if t != nil {
 			s.Stop(t.ID)
 		}
-	case k.Name == "Down":
-		s.Scroll(lineStep)
-	case k.Name == "Up":
-		s.Scroll(-lineStep)
-	case k.Name == "PageDown", k.Rune == ' ' && !k.Shift:
-		s.Scroll(page)
-	case k.Name == "PageUp", k.Rune == ' ' && k.Shift:
-		s.Scroll(-page)
-	case k.Name == "Home":
+	case (k.Meta && k.Name == "Up") || k.Name == "Home":
 		if t != nil {
 			t.ScrollY = 0
 			s.dirtyFrame = true
 			s.dirtyState = true
 		}
-	case k.Name == "End":
+	case (k.Meta && k.Name == "Down") || k.Name == "End":
 		if t != nil {
 			t.ScrollY = s.maxScroll(t)
 			s.dirtyFrame = true
 			s.dirtyState = true
 		}
+	case (k.Alt && k.Name == "Down") || k.Name == "PageDown" || (k.Rune == ' ' && !k.Shift && !mod && !k.Alt):
+		s.Scroll(page)
+	case (k.Alt && k.Name == "Up") || k.Name == "PageUp" || (k.Rune == ' ' && k.Shift && !mod && !k.Alt):
+		s.Scroll(-page)
+	case k.Name == "Down":
+		s.Scroll(lineStep)
+	case k.Name == "Up":
+		s.Scroll(-lineStep)
 	}
 }
 
@@ -1433,6 +1580,7 @@ func (s *Session) Snapshot() StateSnapshot {
 		ViewportW:   s.cssW,
 		ViewportH:   s.cssH,
 		Scale:       s.scale,
+		Zoom:        s.effectiveZoom(),
 		BuildCommit: currentBuildCommit(),
 	}
 }
@@ -1442,9 +1590,10 @@ func (s *Session) Snapshot() StateSnapshot {
 func (s *Session) PageFrame() *image.NRGBA {
 	s.dirtyFrame = false
 	t := s.ActiveTab()
+	paintScale := s.scale * s.effectiveZoom()
 	sy := 0
 	if t != nil {
-		sy = int(math.Round(t.ScrollY * s.scale))
+		sy = int(math.Round(t.ScrollY * paintScale))
 	}
 	if s.frameBuf == nil || s.frameBuf.Rect.Dx() != s.dw || s.frameBuf.Rect.Dy() != s.dh {
 		s.frameBuf = image.NewNRGBA(image.Rect(0, 0, s.dw, s.dh))
@@ -1455,7 +1604,7 @@ func (s *Session) PageFrame() *image.NRGBA {
 		Rect:   image.Rect(0, sy, s.dw, sy+s.dh),
 	}
 	if t != nil && t.Box != nil {
-		paint.PaintScaled(view, t.Box, s.scale)
+		paint.PaintScaled(view, t.Box, paintScale)
 	} else {
 		skia.Fill(view, view.Bounds(), white)
 	}

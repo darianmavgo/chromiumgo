@@ -916,6 +916,11 @@ func resolveGridCols(tmpl string, contentW, colGap float64) []float64 {
 			frSum += 1
 			continue
 		}
+		if lowTr == "min-content" || lowTr == "max-content" || strings.HasPrefix(lowTr, "fit-content(") {
+			// Intrinsic-only tracks (e.g. "minmax(0, 1fr) min-content") should not steal 1fr.
+			widths[i] = -1
+			continue
+		}
 		if px, ok := parseGridPx(tr, contentW); ok {
 			widths[i] = px
 			fixedSum += px
@@ -924,7 +929,25 @@ func resolveGridCols(tmpl string, contentW, colGap float64) []float64 {
 			frSum += 1
 		}
 	}
-	avail := contentW - colGap*float64(max(len(tracks)-1, 0)) - fixedSum
+	// If we have fr tracks alongside empty/intrinsic min-content tracks, collapse
+	// trailing min-content tracks when grid-area placement isn't modeled so main
+	// content spans the full container width instead of shifting into a narrow column.
+	if frSum > 0 {
+		var filtered []float64
+		var filteredFr []float64
+		for i := range widths {
+			if widths[i] < 0 {
+				continue
+			}
+			filtered = append(filtered, widths[i])
+			filteredFr = append(filteredFr, frs[i])
+		}
+		if len(filtered) > 0 {
+			widths = filtered
+			frs = filteredFr
+		}
+	}
+	avail := contentW - colGap*float64(max(len(widths)-1, 0)) - fixedSum
 	if avail < 0 {
 		avail = 0
 	}
@@ -974,9 +997,24 @@ func parseGridPx(s string, contentW float64) (float64, bool) {
 func splitGridTracks(s string) []string {
 	var out []string
 	depth := 0
+	inBracket := false
 	start := -1
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c == '[' {
+			if start >= 0 && depth == 0 {
+				out = append(out, s[start:i])
+				start = -1
+			}
+			inBracket = true
+			continue
+		}
+		if inBracket {
+			if c == ']' {
+				inBracket = false
+			}
+			continue
+		}
 		if c == '(' {
 			depth++
 		} else if c == ')' && depth > 0 {
@@ -993,7 +1031,7 @@ func splitGridTracks(s string) []string {
 			start = i
 		}
 	}
-	if start >= 0 {
+	if start >= 0 && !inBracket {
 		out = append(out, s[start:])
 	}
 	return out

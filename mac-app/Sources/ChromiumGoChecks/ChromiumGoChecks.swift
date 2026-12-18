@@ -51,8 +51,20 @@ struct ChromiumGoChecks {
         let tab: TabResult = try await client.call(method: HostMethod.tabNew, params: TabNewParams(url: "chromiumgo://history", activate: true))
         guard tab.tabID >= 2 else { throw UILinkError.malformedFrame("expected tab 2") }
 
+        let _: OKResult = try await client.call(method: HostMethod.tabClose, params: TabIDParams(tabID: tab.tabID))
+        let reopened: TabResult = try await client.call(method: HostMethod.tabReopen)
+        guard reopened.tabID >= 3 else { throw UILinkError.malformedFrame("expected reopened tab") }
+
+        let dup: TabResult = try await client.call(method: HostMethod.tabDuplicate, params: TabIDParams(tabID: reopened.tabID))
+        guard dup.tabID > reopened.tabID else { throw UILinkError.malformedFrame("expected duplicated tab") }
+
+        let zIn: ZoomResult = try await client.call(method: HostMethod.zoomIn)
+        guard zIn.zoom > 1.0 else { throw UILinkError.malformedFrame("expected zoom > 1.0, got \(zIn.zoom)") }
+        let zReset: ZoomResult = try await client.call(method: HostMethod.zoomReset)
+        guard abs(zReset.zoom - 1.0) < 0.001 else { throw UILinkError.malformedFrame("expected zoom 1.0, got \(zReset.zoom)") }
+
         let sugs: SuggestResult = try await client.call(method: HostMethod.omniboxSuggest, params: SuggestParams(query: "meet.google.com"))
         guard !sugs.suggestions.isEmpty else { throw UILinkError.malformedFrame("expected omnibox suggestions") }
-        print("[ok] Live chromiumgo-engine over AF_UNIX socketpair (hello, ping, tabs, omnibox)")
+        print("[ok] Live chromiumgo-engine over AF_UNIX socketpair (hello, ping, tabs, reopen, duplicate, zoom, omnibox)")
     }
 }

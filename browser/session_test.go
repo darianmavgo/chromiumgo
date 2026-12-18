@@ -376,5 +376,91 @@ func TestSessionGoogleSignInFlowPaintOrderLabelAndSubmitButton(t *testing.T) {
 	}
 }
 
+func TestSessionChromeMacKeybindings(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s := NewSession(ctx, nil, nil, 800, 600, 2)
+	defer s.Close()
+
+	// Open about tab, navigate to history, test Cmd+Left (Back) and Cmd+Right (Forward).
+	t1 := s.NewTab(URLAbout, true)
+	settleSession(t, s)
+	s.NavigateTab(t1.ID, URLHistory)
+	settleSession(t, s)
+	if t1.url() != URLHistory {
+		t.Fatalf("expected %q, got %q", URLHistory, t1.url())
+	}
+
+	s.KeyPress(Key{Name: "Left", Meta: true})
+	settleSession(t, s)
+	if t1.url() != URLAbout {
+		t.Fatalf("expected Cmd+Left to go Back to %q, got %q", URLAbout, t1.url())
+	}
+	s.KeyPress(Key{Name: "Right", Meta: true})
+	settleSession(t, s)
+	if t1.url() != URLHistory {
+		t.Fatalf("expected Cmd+Right to go Forward to %q, got %q", URLHistory, t1.url())
+	}
+
+	// Duplicate tab and close it, then reopen via Cmd+Shift+T.
+	dup := s.DuplicateTab(t1.ID)
+	settleSession(t, s)
+	if dup == nil || dup.url() != URLHistory || len(s.tabs) != 2 {
+		t.Fatalf("DuplicateTab failed: dup=%v tabs=%d", dup, len(s.tabs))
+	}
+	s.CloseTab(dup.ID)
+	if len(s.tabs) != 1 {
+		t.Fatalf("expected 1 tab after CloseTab, got %d", len(s.tabs))
+	}
+	s.KeyPress(Key{Rune: 't', Meta: true, Shift: true})
+	settleSession(t, s)
+	if len(s.tabs) != 2 || s.ActiveTab().url() != URLHistory {
+		t.Fatalf("expected Cmd+Shift+T to reopen %q, got tabs=%d active=%q", URLHistory, len(s.tabs), s.ActiveTab().url())
+	}
+
+	// Zoom in (Cmd+=), Zoom out (Cmd+-), Zoom reset (Cmd+0).
+	if s.Zoom() != 1.0 {
+		t.Fatalf("initial zoom = %v, want 1.0", s.Zoom())
+	}
+	s.KeyPress(Key{Rune: '=', Meta: true})
+	if s.Zoom() <= 1.0 {
+		t.Fatalf("Cmd+= zoom = %v, want > 1.0", s.Zoom())
+	}
+	s.KeyPress(Key{Rune: '+', Meta: true, Shift: true})
+	if s.Zoom() <= 1.10 {
+		t.Fatalf("Cmd++ zoom = %v, want > 1.10", s.Zoom())
+	}
+	s.KeyPress(Key{Rune: '-', Meta: true})
+	if s.Zoom() != 1.10 {
+		t.Fatalf("Cmd+- zoom = %v, want 1.10", s.Zoom())
+	}
+	s.KeyPress(Key{Rune: '0', Meta: true})
+	if s.Zoom() != 1.0 {
+		t.Fatalf("Cmd+0 zoom = %v, want 1.0", s.Zoom())
+	}
+
+	// Scroll to bottom (Cmd+Down) and top (Cmd+Up).
+	tActive := s.ActiveTab()
+	tActive.DocH = 2000
+	s.KeyPress(Key{Name: "Down", Meta: true})
+	if tActive.ScrollY <= 0 {
+		t.Fatalf("expected Cmd+Down to scroll to bottom, got ScrollY=%v", tActive.ScrollY)
+	}
+	s.KeyPress(Key{Name: "Up", Meta: true})
+	if tActive.ScrollY != 0 {
+		t.Fatalf("expected Cmd+Up to scroll to top, got ScrollY=%v", tActive.ScrollY)
+	}
+
+	// deleteLastWord helper for Opt+Backspace / Ctrl+W.
+	if got := deleteLastWord("hello world"); got != "hello " {
+		t.Fatalf("deleteLastWord('hello world') = %q, want 'hello '", got)
+	}
+	if got := deleteLastWord("hello   "); got != "" {
+		t.Fatalf("deleteLastWord('hello   ') = %q, want ''", got)
+	}
+}
+
+
 
 

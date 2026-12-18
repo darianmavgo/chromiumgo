@@ -157,6 +157,14 @@ final class PageCanvasNSView: NSView {
         }
     }
 
+    @objc func paste(_ sender: Any?) {
+        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            Task { @MainActor [weak self] in
+                self?.store?.paste(text: text)
+            }
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags
         let ctrl = mods.contains(.control)

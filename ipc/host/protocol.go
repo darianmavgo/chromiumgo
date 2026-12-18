@@ -18,10 +18,15 @@ const (
 	MethodStateGet       = "state.get"
 	MethodTabNew         = "tab.new"
 	MethodTabClose       = "tab.close"
+	MethodTabReopen      = "tab.reopen"
+	MethodTabDuplicate   = "tab.duplicate"
 	MethodTabSelect      = "tab.select"
 	MethodTabSelectIndex = "tab.select_index"
 	MethodTabNext        = "tab.next"
 	MethodTabPrev        = "tab.prev"
+	MethodZoomIn         = "zoom.in"
+	MethodZoomOut        = "zoom.out"
+	MethodZoomReset      = "zoom.reset"
 	MethodNavGo          = "nav.go"
 	MethodNavBack        = "nav.back"
 	MethodNavForward     = "nav.forward"
@@ -66,6 +71,10 @@ type TabNewParams struct {
 
 type TabResult struct {
 	TabID int `json:"tab_id"`
+}
+
+type ZoomResult struct {
+	Zoom float64 `json:"zoom"`
 }
 
 type TabIDParams struct {

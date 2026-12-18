@@ -40,6 +40,7 @@ type Key struct {
 	Ctrl  bool
 	Alt   bool
 	Shift bool
+	Meta  bool
 }
 
 // urlField is the editable URL. When not focused it shows the page URL.

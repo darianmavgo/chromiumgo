@@ -360,6 +360,32 @@ func (s *Service) handlers() map[string]uilink.Handler {
 			}
 			return OKResult{OK: ok}, nil
 		},
+		MethodTabReopen: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var id int
+			if err := s.do(ctx, func() {
+				if t := s.session.ReopenClosedTab(); t != nil {
+					id = t.ID
+				}
+			}); err != nil {
+				return nil, err
+			}
+			return TabResult{TabID: id}, nil
+		},
+		MethodTabDuplicate: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var id int
+			if err := s.do(ctx, func() {
+				if t := s.session.DuplicateTab(p.TabID); t != nil {
+					id = t.ID
+				}
+			}); err != nil {
+				return nil, err
+			}
+			return TabResult{TabID: id}, nil
+		},
 		MethodTabSelect: func(ctx context.Context, c *uilink.Call) (any, error) {
 			var p TabIDParams
 			if err := c.Decode(&p); err != nil {
@@ -393,6 +419,27 @@ func (s *Service) handlers() map[string]uilink.Handler {
 				return nil, err
 			}
 			return OKResult{OK: true}, nil
+		},
+		MethodZoomIn: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var z float64
+			if err := s.do(ctx, func() { z = s.session.ZoomIn() }); err != nil {
+				return nil, err
+			}
+			return ZoomResult{Zoom: z}, nil
+		},
+		MethodZoomOut: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var z float64
+			if err := s.do(ctx, func() { z = s.session.ZoomOut() }); err != nil {
+				return nil, err
+			}
+			return ZoomResult{Zoom: z}, nil
+		},
+		MethodZoomReset: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var z float64
+			if err := s.do(ctx, func() { z = s.session.ZoomReset() }); err != nil {
+				return nil, err
+			}
+			return ZoomResult{Zoom: z}, nil
 		},
 		MethodNavGo: func(ctx context.Context, c *uilink.Call) (any, error) {
 			var p NavParams
@@ -509,7 +556,7 @@ func (s *Service) handlers() map[string]uilink.Handler {
 			if p.Rune != "" {
 				r, _ = utf8.DecodeRuneInString(p.Rune)
 			}
-			k := browser.Key{Rune: r, Name: p.Name, Ctrl: p.Ctrl || p.Meta, Alt: p.Alt, Shift: p.Shift}
+			k := browser.Key{Rune: r, Name: p.Name, Ctrl: p.Ctrl, Alt: p.Alt, Shift: p.Shift, Meta: p.Meta}
 			if err := s.do(ctx, func() { s.session.KeyPress(k) }); err != nil {
 				return nil, err
 			}

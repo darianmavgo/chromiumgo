@@ -17,6 +17,7 @@ public final class BrowserStore {
     public var cursorKind: String = "default"
     public var pageImage: CGImage?
     public var pageScale: Double = 2.0
+    public var zoom: Double = 1.0
     public var errorBanner: String?
     public var connected: Bool = false
     public var buildCommit: String = ""
@@ -130,6 +131,9 @@ public final class BrowserStore {
         hoverURL = state.hoverURL ?? ""
         cursorKind = state.cursor
         pageScale = state.scale
+        if let z = state.zoom, z > 0 {
+            zoom = z
+        }
         if let c = state.buildCommit, !c.isEmpty {
             buildCommit = c
         }
@@ -190,6 +194,14 @@ public final class BrowserStore {
         navigate(input)
     }
 
+    public func submitOmniboxInNewTab(_ raw: String? = nil) {
+        let input = (raw ?? omniboxText).trimmingCharacters(in: .whitespacesAndNewlines)
+        isEditingOmnibox = false
+        suggestions = []
+        guard !input.isEmpty else { return }
+        newTab(url: input, activate: true)
+    }
+
     public func acceptSuggestion(_ s: OmniboxSuggestion) {
         isEditingOmnibox = false
         suggestions = []
@@ -230,6 +242,20 @@ public final class BrowserStore {
         }
     }
 
+    public func reopenClosedTab() {
+        guard let link = client else { return }
+        Task {
+            let _: TabResult? = try? await link.call(method: HostMethod.tabReopen)
+        }
+    }
+
+    public func duplicateTab(id: Int = 0) {
+        guard let link = client else { return }
+        Task {
+            let _: TabResult? = try? await link.call(method: HostMethod.tabDuplicate, params: TabIDParams(tabID: id))
+        }
+    }
+
     public func selectTab(id: Int) {
         guard let link = client else { return }
         isEditingOmnibox = false
@@ -246,6 +272,12 @@ public final class BrowserStore {
         }
     }
 
+    /// Selects the last open tab (Chrome macOS Cmd+9 behavior).
+    public func selectLastTab() {
+        guard !tabs.isEmpty else { return }
+        selectTabIndex(tabs.count - 1)
+    }
+
     public func nextTab() {
         guard let link = client else { return }
         Task { let _: OKResult? = try? await link.call(method: HostMethod.tabNext) }
@@ -256,11 +288,42 @@ public final class BrowserStore {
         Task { let _: OKResult? = try? await link.call(method: HostMethod.tabPrev) }
     }
 
+    public func zoomIn() {
+        guard let link = client else { return }
+        Task {
+            if let res: ZoomResult = try? await link.call(method: HostMethod.zoomIn) {
+                self.zoom = res.zoom
+            }
+        }
+    }
+
+    public func zoomOut() {
+        guard let link = client else { return }
+        Task {
+            if let res: ZoomResult = try? await link.call(method: HostMethod.zoomOut) {
+                self.zoom = res.zoom
+            }
+        }
+    }
+
+    public func zoomReset() {
+        guard let link = client else { return }
+        Task {
+            if let res: ZoomResult = try? await link.call(method: HostMethod.zoomReset) {
+                self.zoom = res.zoom
+            }
+        }
+    }
+
     public func navigate(_ input: String, tabID: Int = 0) {
         guard let link = client else { return }
         Task {
             let _: OKResult? = try? await link.call(method: HostMethod.navGo, params: NavParams(tabID: tabID, input: input))
         }
+    }
+
+    public func goHome() {
+        navigate("chromiumgo://newtab")
     }
 
     public func back() {
@@ -271,6 +334,16 @@ public final class BrowserStore {
     public func forward() {
         guard let link = client else { return }
         Task { let _: OKResult? = try? await link.call(method: HostMethod.navForward, params: TabIDParams(tabID: activeTabID)) }
+    }
+
+    public func reload() {
+        guard let link = client else { return }
+        Task { let _: OKResult? = try? await link.call(method: HostMethod.navReload, params: TabIDParams(tabID: activeTabID)) }
+    }
+
+    public func stop() {
+        guard let link = client else { return }
+        Task { let _: OKResult? = try? await link.call(method: HostMethod.navStop, params: TabIDParams(tabID: activeTabID)) }
     }
 
     public func reloadOrStop() {
