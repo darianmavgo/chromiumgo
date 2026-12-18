@@ -1917,7 +1917,11 @@ func (e *engine) partition(n *dom.Node) []segment {
 	}
 	var addChildren func(parent *dom.Node)
 	addChildren = func(parent *dom.Node) {
+		closedDetails := parent.Type == dom.TypeElement && parent.Tag == "details" && !parent.HasAttr("open")
 		for _, c := range parent.Children {
+			if closedDetails && (c.Type != dom.TypeElement || c.Tag != "summary") {
+				continue
+			}
 			if e.isBlock(c) {
 				flush()
 				segs = append(segs, segment{block: c})

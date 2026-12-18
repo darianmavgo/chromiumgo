@@ -7,25 +7,26 @@ import (
 )
 
 var (
-	reImportFrom     = coregex.MustCompile(`(?m)^\s*import\s+[^;'\n]+from\s+['"][^'"]+['"]\s*;?`)
-	reImportSide     = coregex.MustCompile(`(?m)^\s*import\s+['"][^'"]+['"]\s*;?`)
-	reExportDefNamed = coregex.MustCompile(`(?m)^\s*export\s+default\s+((?:async\s+)?function\s+\w+|class\s+\w+)`)
-	reExportDef      = coregex.MustCompile(`(?m)^\s*export\s+default\s+`)
-	reExportDecl     = coregex.MustCompile(`(?m)^\s*export\s+(async\s+function|function|class|const|let|var)\b`)
-	reExportList     = coregex.MustCompile(`(?m)^\s*export\s*\{[^}]*\}(\s*from\s*['"][^'"]+['"])?\s*;?`)
-	reExportStar     = coregex.MustCompile(`(?m)^\s*export\s*\*\s*(as\s+\w+\s*)?from\s*['"][^'"]+['"]\s*;?`)
+	reImportFrom     = coregex.MustCompile(`(?m)(^|[;}\n])\s*import\s+[^;'\n]+from\s+['"][^'"]+['"]\s*;?`)
+	reImportSide     = coregex.MustCompile(`(?m)(^|[;}\n])\s*import\s+['"][^'"]+['"]\s*;?`)
+	reExportDefNamed = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+default\s+((?:async\s+)?function\s+\w+|class\s+\w+)`)
+	reExportDef      = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+default\s+`)
+	reExportDecl     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+(async\s+function|function|class|const|let|var)\b`)
+	reExportList     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s*\{[^}]*\}(\s*from\s*['"][^'"]+['"])?\s*;?`)
+	reExportStar     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s*\*\s*(as\s+\w+\s*)?from\s*['"][^'"]+['"]\s*;?`)
 )
 
-// transformESModule rewrites top-level ES module import/export syntax into an
-// IIFE-scoped ES2023 script that executes cleanly in QuickJS.
+// transformESModule rewrites top-level ES module import/export syntax (both
+// multi-line and minified single-line bundles) into an IIFE-scoped ES2023
+// script that executes cleanly in QuickJS.
 func transformESModule(code string) string {
-	s := reImportFrom.ReplaceAllString(code, "/* import */")
-	s = reImportSide.ReplaceAllString(s, "/* import */")
-	s = reExportStar.ReplaceAllString(s, "/* export * */")
-	s = reExportList.ReplaceAllString(s, "/* export {} */")
-	s = reExportDecl.ReplaceAllString(s, "$1")
-	s = reExportDefNamed.ReplaceAllString(s, "$1")
-	s = reExportDef.ReplaceAllString(s, "var __default_export__ = ")
+	s := reImportFrom.ReplaceAllString(code, "$1")
+	s = reImportSide.ReplaceAllString(s, "$1")
+	s = reExportStar.ReplaceAllString(s, "$1")
+	s = reExportList.ReplaceAllString(s, "$1")
+	s = reExportDecl.ReplaceAllString(s, "$1 $2")
+	s = reExportDefNamed.ReplaceAllString(s, "$1 $2")
+	s = reExportDef.ReplaceAllString(s, "$1 var __default_export__ = ")
 	if strings.TrimSpace(s) == "" {
 		return ""
 	}

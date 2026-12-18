@@ -39,3 +39,28 @@ init();
 		t.Fatalf("expected out='module-ok-2', got %v (warnings=%v)", out, p.Warnings)
 	}
 }
+
+func TestESModuleMinifiedExport(t *testing.T) {
+	html := `<!doctype html><html><body>
+<div id="m">0</div>
+<script type="module">const a=42;document.getElementById('m').textContent=String(a);export{a as answer};</script>
+</body></html>`
+	p, err := LoadHTMLWithOptions(context.Background(), "https://example.test/", html, Options{
+		ViewportWidth: 800,
+	})
+	if err != nil {
+		t.Fatalf("LoadHTMLWithOptions: %v", err)
+	}
+	if len(p.JSErrors) > 0 {
+		t.Fatalf("unexpected JS errors on minified module: %v", p.JSErrors)
+	}
+	var out *dom.Node
+	p.Doc.Walk(func(n *dom.Node) {
+		if n.Get("id") == "m" {
+			out = n
+		}
+	})
+	if out == nil || out.TextContent() != "42" {
+		t.Fatalf("expected m='42', got %v", out)
+	}
+}

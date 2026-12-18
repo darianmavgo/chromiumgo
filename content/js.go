@@ -832,6 +832,9 @@ func (p *Page) hostCall(a []any) (any, error) {
 								Bytes:      len(b),
 							})
 							code := string(b)
+							if strings.EqualFold(strings.TrimSpace(n.Get("type")), "module") {
+								code = transformESModule(code)
+							}
 							if strings.TrimSpace(code) != "" {
 								p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
 								p.ScriptsRun++

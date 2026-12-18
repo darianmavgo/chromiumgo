@@ -38,20 +38,48 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 	hasVB := false
 
 	type svgShape struct {
-		tag   string
-		attrs map[string]string
-		fill  string
-		op    float64
+		tag        string
+		attrs      map[string]string
+		fill       string
+		op         float64
+		text       string
+		scaleX     float64
+		scaleY     float64
+		transX     float64
+		transY     float64
+		fontSize   float64
+		textAnchor string
+		fontWeight int
+		fontFamily string
 	}
 	var shapes []svgShape
 	gradColors := map[string]color.NRGBA{}
 	var curGradID string
+	skipDepth := 0
+	textIdx := -1
 
 	type groupState struct {
-		fill string
-		op   float64
+		fill       string
+		op         float64
+		scaleX     float64
+		scaleY     float64
+		transX     float64
+		transY     float64
+		fontSize   float64
+		textAnchor string
+		fontWeight int
+		fontFamily string
 	}
-	stack := []groupState{{fill: "#000000", op: 1.0}}
+	stack := []groupState{{
+		fill:       "#000000",
+		op:         1.0,
+		scaleX:     1.0,
+		scaleY:     1.0,
+		fontSize:   12.0,
+		textAnchor: "start",
+		fontWeight: 400,
+		fontFamily: "sans-serif",
+	}}
 	sawSVG := false
 
 	for {
@@ -100,6 +128,25 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 					next.op *= clamp01(v)
 				}
 			}
+			if fs := attrs["font-size"]; fs != "" {
+				if v := parseSVGLen(fs); v > 0 {
+					next.fontSize = v
+				}
+			}
+			if ta := strings.ToLower(attrs["text-anchor"]); ta != "" {
+				next.textAnchor = ta
+			}
+			if fw := strings.ToLower(attrs["font-weight"]); fw == "bold" || fw == "700" || fw == "600" {
+				next.fontWeight = 700
+			} else if fw == "normal" || fw == "400" {
+				next.fontWeight = 400
+			}
+			if ff := attrs["font-family"]; ff != "" {
+				next.fontFamily = ff
+			}
+			if tr := attrs["transform"]; tr != "" {
+				applySVGTransform(tr, &next.scaleX, &next.scaleY, &next.transX, &next.transY)
+			}
 			stack = append(stack, next)
 
 			switch tag {
@@ -114,6 +161,8 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 						hasVB = true
 					}
 				}
+			case "clippath", "mask", "title", "desc", "metadata", "style":
+				skipDepth++
 			case "lineargradient", "radialgradient":
 				curGradID = attrs["id"]
 			case "stop":
@@ -125,10 +174,37 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 					}
 				}
 			case "rect", "circle", "ellipse", "polygon", "path":
-				shapes = append(shapes, svgShape{tag: tag, attrs: attrs, fill: next.fill, op: next.op})
+				if skipDepth == 0 {
+					shapes = append(shapes, svgShape{
+						tag: tag, attrs: attrs, fill: next.fill, op: next.op,
+						scaleX: next.scaleX, scaleY: next.scaleY, transX: next.transX, transY: next.transY,
+					})
+				}
+			case "text":
+				if skipDepth == 0 {
+					shapes = append(shapes, svgShape{
+						tag: tag, attrs: attrs, fill: next.fill, op: next.op,
+						scaleX: next.scaleX, scaleY: next.scaleY, transX: next.transX, transY: next.transY,
+						fontSize: next.fontSize, textAnchor: next.textAnchor,
+						fontWeight: next.fontWeight, fontFamily: next.fontFamily,
+					})
+					textIdx = len(shapes) - 1
+				}
+			}
+		case xml.CharData:
+			if textIdx >= 0 && skipDepth == 0 {
+				shapes[textIdx].text += string(t)
 			}
 		case xml.EndElement:
 			tag := strings.ToLower(t.Name.Local)
+			if tag == "clippath" || tag == "mask" || tag == "title" || tag == "desc" || tag == "metadata" || tag == "style" {
+				if skipDepth > 0 {
+					skipDepth--
+				}
+			}
+			if tag == "text" {
+				textIdx = -1
+			}
 			if tag == "lineargradient" || tag == "radialgradient" {
 				curGradID = ""
 			}
@@ -171,6 +247,7 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 	}
 	tx := func(x float64) float64 { return (x - vbX) * sx }
 	ty := func(y float64) float64 { return (y - vbY) * sy }
+	var svgFonts *Fonts
 
 	for _, sh := range shapes {
 		if strings.EqualFold(sh.fill, "none") || strings.EqualFold(sh.fill, "transparent") {
@@ -230,9 +307,79 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 			if len(polys) > 0 {
 				fillPolygons(img, polys, col)
 			}
+		case "text":
+			txt := strings.TrimSpace(sh.text)
+			if txt == "" {
+				continue
+			}
+			if svgFonts == nil {
+				svgFonts = NewFonts()
+			}
+			x := parseSVGLen(sh.attrs["x"])
+			y := parseSVGLen(sh.attrs["y"])
+			px := tx(sh.transX + x*sh.scaleX)
+			py := ty(sh.transY + y*sh.scaleY)
+			fsize := sh.fontSize * math.Abs(sh.scaleY) * sy
+			if fsize < 6 {
+				fsize = 6
+			}
+			if fsize > 256 {
+				fsize = 256
+			}
+			face := svgFonts.Face(sh.fontFamily, fsize, sh.fontWeight, false)
+			tw := face.Measure(txt)
+			switch sh.textAnchor {
+			case "middle":
+				px -= tw * 0.5
+			case "end":
+				px -= tw
+			}
+			DrawText(img, face, txt, px, py, col)
 		}
 	}
 	return img, "svg", nil
+}
+
+func applySVGTransform(tr string, sx, sy, tx, ty *float64) {
+	s := strings.ToLower(tr)
+	for len(s) > 0 {
+		open := strings.IndexByte(s, '(')
+		if open < 0 {
+			break
+		}
+		close := strings.IndexByte(s[open+1:], ')')
+		if close < 0 {
+			break
+		}
+		fn := strings.TrimSpace(s[:open])
+		if idx := strings.LastIndexAny(fn, " \t,;"); idx >= 0 {
+			fn = fn[idx+1:]
+		}
+		args := parseSVGNums(s[open+1 : open+1+close])
+		switch fn {
+		case "scale":
+			if len(args) >= 1 {
+				ax := args[0]
+				ay := ax
+				if len(args) >= 2 {
+					ay = args[1]
+				}
+				*sx *= ax
+				*sy *= ay
+			}
+		case "translate":
+			if len(args) >= 1 {
+				ax := args[0]
+				ay := 0.0
+				if len(args) >= 2 {
+					ay = args[1]
+				}
+				*tx += ax * (*sx)
+				*ty += ay * (*sy)
+			}
+		}
+		s = s[open+1+close+1:]
+	}
 }
 
 func clamp01(v float64) float64 {
