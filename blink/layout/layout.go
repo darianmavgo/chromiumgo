@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/dom"
@@ -27,6 +28,10 @@ type Box struct {
 	Pad      [4]float64 // top right bottom left
 	BorderW  [4]float64
 	Margin   [4]float64
+	Focused  bool
+	CaretX   float64
+	CaretY   float64
+	CaretH   float64
 
 	Children []*Box
 	Lines    []Line
@@ -69,6 +74,11 @@ func (b *Box) ByID(id string) *Box {
 
 // Layout lays out the document at the given viewport width.
 func Layout(doc *dom.Node, styles map[*dom.Node]*css.Style, replaced map[*dom.Node]image.Image, fonts *skia.Fonts, viewport float64) *Box {
+	return LayoutWithFocus(doc, styles, replaced, fonts, viewport, nil)
+}
+
+// LayoutWithFocus lays out the document and marks focused for caret/focus ring painting.
+func LayoutWithFocus(doc *dom.Node, styles map[*dom.Node]*css.Style, replaced map[*dom.Node]image.Image, fonts *skia.Fonts, viewport float64, focused *dom.Node) *Box {
 	if fonts == nil {
 		fonts = skia.NewFonts()
 	}
@@ -81,7 +91,7 @@ func Layout(doc *dom.Node, styles map[*dom.Node]*css.Style, replaced map[*dom.No
 			el = h
 		}
 	}
-	e := &engine{styles: styles, replaced: replaced, fonts: fonts, intrCache: map[intrKey]float64{}}
+	e := &engine{styles: styles, replaced: replaced, fonts: fonts, focused: focused, intrCache: map[intrKey]float64{}}
 	return e.layoutBlock(el, 0, 0, viewport, -1)
 }
 
@@ -94,6 +104,7 @@ type engine struct {
 	styles    map[*dom.Node]*css.Style
 	replaced  map[*dom.Node]image.Image
 	fonts     *skia.Fonts
+	focused   *dom.Node
 	intrCache map[intrKey]float64
 }
 
@@ -379,19 +390,35 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 }
 
 func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW float64) float64 {
+	inType := strings.ToLower(strings.TrimSpace(n.Get("type")))
+	if n == e.focused {
+		b.Focused = true
+	}
+	if n.Tag == "input" && (inType == "checkbox" || inType == "radio") {
+		if b.ContentW > 16 && st.Width.Unit == css.UnitAuto {
+			b.ContentW = 14
+		}
+		return 14
+	}
 	strutH, strutA, _ := e.strut(st)
 	face := e.fonts.Face(st.FontFamily, st.FontSize, st.FontWeight, st.FontStyle == "italic")
-	text := n.Get("value")
+	val := n.Get("value")
+	isPlaceholder := false
+	display := val
 	col := st.Color
-	if text == "" {
-		text = n.Get("placeholder")
+	if display == "" {
+		display = n.Get("placeholder")
+		isPlaceholder = true
 		col = color.NRGBA{R: 138, G: 138, B: 146, A: 255}
+	} else if n.Tag == "input" && inType == "password" {
+		display = strings.Repeat("•", utf8.RuneCountInString(val))
 	}
-	if text != "" && contentW > 0 {
+	caretOffset := 0.0
+	if display != "" && contentW > 0 {
 		// Clip display text to fit inside contentW.
 		var vis strings.Builder
 		w := 0.0
-		for _, r := range text {
+		for _, r := range display {
 			s := string(r)
 			rw := face.Measure(s)
 			if w+rw > contentW && w > 0 {
@@ -414,7 +441,15 @@ func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, conte
 					Node:  n,
 				}},
 			}}
+			if !isPlaceholder {
+				caretOffset = w
+			}
 		}
+	}
+	if b.Focused {
+		b.CaretX = contentX + caretOffset
+		b.CaretY = contentY
+		b.CaretH = strutH
 	}
 	if n.Tag == "textarea" {
 		return strutH * 3
@@ -1153,6 +1188,10 @@ func shiftBox(b *Box, dx, dy float64) {
 	}
 	b.X += dx
 	b.Y += dy
+	if b.Focused {
+		b.CaretX += dx
+		b.CaretY += dy
+	}
 	for i := range b.Lines {
 		b.Lines[i].Y += dy
 		b.Lines[i].Baseline += dy

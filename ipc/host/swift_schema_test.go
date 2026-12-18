@@ -23,7 +23,7 @@ func TestSwiftProtocolSchemaParity(t *testing.T) {
 		MethodTabNew, MethodTabClose, MethodTabSelect, MethodTabSelectIndex, MethodTabNext, MethodTabPrev,
 		MethodNavGo, MethodNavBack, MethodNavForward, MethodNavReload, MethodNavStop,
 		MethodOmniboxSuggest, MethodViewportResize,
-		MethodInputClick, MethodInputHover, MethodInputScroll, MethodInputKey,
+		MethodInputClick, MethodInputHover, MethodInputScroll, MethodInputKey, MethodInputPaste,
 		MethodFrameSnapshot, MethodEngineShutdown,
 	}
 	for _, m := range methods {

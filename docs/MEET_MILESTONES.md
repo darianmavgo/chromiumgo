@@ -9,8 +9,8 @@ The north-star goal in `README.md` is **joining a live Google Meet call inside C
 | **GM1** | JS Runtime + DOM/BOM Prelude wired into `content.Page` | **DONE** | `go test ./v8/js/... ./content/...` |
 | **GM2** | Google Meet Bootstrap & Closure/Wiz Execution (past `Error("Ea")`) | **DONE** | `go run ./cmd/meetprobe` — 43 scripts run, 0 warnings, 0 JS errors |
 | **GM3** | Modern CSS Layout for Meet UI (`var()`, `flex`, `border-box`, `position`, `opacity`) | **DONE** | `go test ./blink/css/... ./blink/layout/...` + Meet layout 1280×720 px |
-| **GM4** | Interactive Forms, Buttons, Focus & Event Dispatch (Pre-Join Lobby) | Next | Type guest name, toggle mic/cam, click "Ask to join" |
-| **GM5** | Persistent Cookies, CORS, POST/XHR & WebSocket Signaling | Planned | Authenticated Meet RPCs & signaling transport |
+| **GM4** | Interactive Forms, Buttons, Focus & Event Dispatch (Pre-Join Lobby) | **DONE** | Focus/blur/keydown/keyup/input/submit events, password masking, checkboxes, Tab cycling, caret/focus ring, macOS `Cmd+V` paste |
+| **GM5** | Persistent Cookies, CORS, POST/XHR & WebSocket Signaling | **IN PROGRESS (HTTP POST + SQLite Cookies/Storage Done)** | `Fetcher.Do`, RFC 6265 SQLite `CookieJar`, origin `localStorage` done; needs live async event pump (GA3) + real WebSocket client |
 | **GM6** | JS-to-Wasm Bridge (`WebAssembly.instantiate` / `instantiateStreaming`) via `wazero` | **IN PROGRESS (Foundation Done)** | `TestWebAssemblyJSBridge` passes (`add(19,23)=42`); needs import objects & shared `WebAssembly.Memory` for Meet audio modules |
 | **GM7** | Media Capture (`navigator.mediaDevices.getUserMedia` + real/virtual audio/video) | Planned | Synthetic test camera/mic stream, then PipeWire/V4L2 |
 | **GM8** | WebRTC Stack (`RTCPeerConnection`, ICE/STUN/TURN, DTLS-SRTP, DataChannel) via `pion/webrtc` | Planned | Pure-Go `pion/webrtc` SDP offer/answer & media tracks |

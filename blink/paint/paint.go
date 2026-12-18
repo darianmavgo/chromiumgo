@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 
 	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
@@ -207,6 +208,41 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 	}
 	if deferBorder {
 		p.border(b, ownRad)
+	}
+	if inView && b.Node != nil && b.Node.Tag == "input" {
+		if t := strings.ToLower(b.Node.Get("type")); t == "checkbox" || t == "radio" {
+			if b.Node.HasAttr("checked") {
+				rad := ownRad
+				if t == "radio" {
+					rad = math.Min(b.W, b.H) / 2
+				}
+				p.roundedRect(b.X+1, b.Y+1, math.Max(0, b.W-2), math.Max(0, b.H-2), rad, color.NRGBA{R: 37, G: 99, B: 235, A: 255})
+				// Crisp white inner indicator.
+				inset := math.Max(3, math.Min(b.W, b.H)*0.28)
+				p.roundedRect(b.X+inset, b.Y+inset, math.Max(2, b.W-2*inset), math.Max(2, b.H-2*inset), rad*0.5, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	if inView && b.Focused {
+		ringCol := color.NRGBA{R: 76, G: 139, B: 245, A: 220}
+		if ownRad > 0.5 {
+			x0, y0 := math.Round(b.X*p.s), math.Round(b.Y*p.s)
+			w0 := math.Round((b.X+b.W)*p.s) - x0
+			h0 := math.Round((b.Y+b.H)*p.s) - y0
+			skia.StrokeRoundedRect(p.dst, x0, y0, w0, h0, ownRad*p.s, 2*p.s, ringCol)
+		} else {
+			p.rect(b.X, b.Y, b.W, 2, ringCol)
+			p.rect(b.X, b.Y+b.H-2, b.W, 2, ringCol)
+			p.rect(b.X, b.Y, 2, b.H, ringCol)
+			p.rect(b.X+b.W-2, b.Y, 2, b.H, ringCol)
+		}
+		if b.CaretH > 0 {
+			caretCol := color.NRGBA{R: 242, G: 241, B: 237, A: 255}
+			if b.Style != nil && b.Style.Color.A > 0 {
+				caretCol = b.Style.Color
+			}
+			p.rect(b.CaretX, b.CaretY+1, 1.5, math.Max(4, b.CaretH-2), caretCol)
+		}
 	}
 }
 

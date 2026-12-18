@@ -335,4 +335,11 @@ public final class BrowserStore {
             let _: OKResult? = try? await link.call(method: HostMethod.inputKey, params: KeyParams(rune: rune, name: name, ctrl: ctrl, alt: alt, shift: shift, meta: meta))
         }
     }
+
+    public func paste(text: String) {
+        guard let link = client, !text.isEmpty else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.inputPaste, params: PasteParams(text: text))
+        }
+    }
 }

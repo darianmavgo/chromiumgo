@@ -164,6 +164,15 @@ final class PageCanvasNSView: NSView {
         let shift = mods.contains(.shift)
         let meta = mods.contains(.command)
 
+        if meta && !ctrl && !alt && event.charactersIgnoringModifiers?.lowercased() == "v" {
+            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                Task { @MainActor [weak self] in
+                    self?.store?.paste(text: text)
+                }
+            }
+            return
+        }
+
         let name: String?
         switch event.keyCode {
         case 36, 76: name = "Enter"

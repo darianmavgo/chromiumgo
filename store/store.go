@@ -63,6 +63,12 @@ func (s *Store) migrate() error {
 			data    BLOB NOT NULL,
 			updated INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS local_storage (
+			origin TEXT NOT NULL,
+			key    TEXT NOT NULL,
+			value  TEXT NOT NULL,
+			PRIMARY KEY (origin, key)
+		);
 	`)
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
@@ -204,3 +210,50 @@ func (s *Store) ListFiles(ctx context.Context) ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// StorageGet returns an origin-scoped localStorage item.
+func (s *Store) StorageGet(ctx context.Context, origin, key string) (string, bool, error) {
+	if s == nil || origin == "" || key == "" {
+		return "", false, nil
+	}
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM local_storage WHERE origin = ? AND key = ?`, origin, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return v, true, nil
+}
+
+// StorageSet writes an origin-scoped localStorage item.
+func (s *Store) StorageSet(ctx context.Context, origin, key, value string) error {
+	if s == nil || origin == "" || key == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO local_storage(origin, key, value) VALUES(?, ?, ?)
+		ON CONFLICT(origin, key) DO UPDATE SET value = excluded.value
+	`, origin, key, value)
+	return err
+}
+
+// StorageDelete removes an origin-scoped localStorage item.
+func (s *Store) StorageDelete(ctx context.Context, origin, key string) error {
+	if s == nil || origin == "" || key == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM local_storage WHERE origin = ? AND key = ?`, origin, key)
+	return err
+}
+
+// StorageClear removes all localStorage items for origin.
+func (s *Store) StorageClear(ctx context.Context, origin string) error {
+	if s == nil || origin == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM local_storage WHERE origin = ?`, origin)
+	return err
+}
+

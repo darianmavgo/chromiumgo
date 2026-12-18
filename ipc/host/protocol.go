@@ -33,6 +33,7 @@ const (
 	MethodInputHover     = "input.hover"
 	MethodInputScroll    = "input.scroll"
 	MethodInputKey       = "input.key"
+	MethodInputPaste     = "input.paste"
 	MethodFrameSnapshot  = "frame.snapshot"
 	MethodEngineShutdown = "engine.shutdown"
 )
@@ -118,6 +119,10 @@ type KeyParams struct {
 	Alt   bool   `json:"alt,omitempty"`
 	Shift bool   `json:"shift,omitempty"`
 	Meta  bool   `json:"meta,omitempty"`
+}
+
+type PasteParams struct {
+	Text string `json:"text"`
 }
 
 type SnapshotParams struct {

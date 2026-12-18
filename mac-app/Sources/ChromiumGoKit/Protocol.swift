@@ -28,6 +28,7 @@ public enum HostMethod {
     public static let inputHover = "input.hover"
     public static let inputScroll = "input.scroll"
     public static let inputKey = "input.key"
+    public static let inputPaste = "input.paste"
     public static let frameSnapshot = "frame.snapshot"
     public static let engineShutdown = "engine.shutdown"
 }
@@ -250,4 +251,9 @@ public struct KeyParams: Codable, Sendable {
         self.shift = shift
         self.meta = meta
     }
+}
+
+public struct PasteParams: Codable, Sendable {
+    public var text: String
+    public init(text: String) { self.text = text }
 }

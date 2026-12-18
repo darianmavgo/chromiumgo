@@ -55,6 +55,9 @@ func Open(ctx context.Context, dir string) (*Profile, error) {
 	}
 	f := fetch.New()
 	f.Cache = c
+	if jar, err := fetch.OpenCookieJar(st.DB()); err == nil {
+		f.SetCookieJar(jar)
+	}
 	if ua, ok, _ := st.Get(ctx, "user_agent"); ok && ua != "" {
 		f.UserAgent = ua
 	}

@@ -3,6 +3,7 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,14 @@ const MaxBody = 32 << 20
 
 // DefaultUserAgent identifies this engine.
 const DefaultUserAgent = "chromiumgo/0.1 (pure Go)"
+
+// Request describes an HTTP(S) or file request (GET, POST, PUT, DELETE, etc.).
+type Request struct {
+	Method string
+	URL    string
+	Header http.Header
+	Body   []byte
+}
 
 // Response is a fetched resource.
 type Response struct {
@@ -41,20 +50,46 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("fetch %s: status %d", e.URL, e.Status)
 }
 
-// Fetcher performs GET requests, optionally through an HTTP cache.
+// Fetcher performs HTTP(S) and file requests, optionally through an HTTP cache
+// and a persistent RFC 6265 cookie jar.
 type Fetcher struct {
 	Client    *http.Client
 	Cache     *cache.Cache
+	Cookies   *CookieJar
 	UserAgent string
 	Now       func() time.Time
 }
 
-// New returns a fetcher with a 30s timeout and the default user agent.
+// New returns a fetcher with a 30s timeout, in-memory cookie jar, redirect
+// handling (up to 15 hops), and the default user agent.
 func New() *Fetcher {
+	jar := NewCookieJar()
 	return &Fetcher{
-		Client:    &http.Client{Timeout: 30 * time.Second},
+		Client: &http.Client{
+			Timeout: 30 * time.Second,
+			Jar:     jar,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 15 {
+					return errors.New("stopped after 15 redirects")
+				}
+				return nil
+			},
+		},
+		Cookies:   jar,
 		UserAgent: DefaultUserAgent,
 	}
+}
+
+// SetCookieJar attaches jar to both Fetcher.Cookies and Fetcher.Client.Jar.
+func (f *Fetcher) SetCookieJar(jar *CookieJar) {
+	if f == nil {
+		return
+	}
+	f.Cookies = jar
+	if f.Client == nil {
+		f.Client = &http.Client{Timeout: 30 * time.Second}
+	}
+	f.Client.Jar = jar
 }
 
 func (f *Fetcher) now() time.Time {
@@ -66,6 +101,9 @@ func (f *Fetcher) now() time.Time {
 
 func (f *Fetcher) client() *http.Client {
 	if f != nil && f.Client != nil {
+		if f.Cookies != nil && f.Client.Jar == nil {
+			f.Client.Jar = f.Cookies
+		}
 		return f.Client
 	}
 	return http.DefaultClient
@@ -78,7 +116,7 @@ func (f *Fetcher) ua() string {
 	return DefaultUserAgent
 }
 
-// Get fetches rawURL.
+// Get fetches rawURL using HTTP GET (or file://).
 func (f *Fetcher) Get(ctx context.Context, rawURL string) (*Response, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -92,6 +130,79 @@ func (f *Fetcher) Get(ctx context.Context, rawURL string) (*Response, error) {
 	default:
 		return nil, fmt.Errorf("fetch: unsupported scheme %q", u.Scheme)
 	}
+}
+
+// Do executes an arbitrary HTTP(S) request (GET, POST, PUT, PATCH, DELETE)
+// with custom headers and request body, sharing the Fetcher's cookie jar and
+// redirect policy. Simple headerless GETs delegate to Get() to use HTTP cache.
+func (f *Fetcher) Do(ctx context.Context, r Request) (*Response, error) {
+	method := strings.ToUpper(strings.TrimSpace(r.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method == http.MethodGet && len(r.Header) == 0 && len(r.Body) == 0 {
+		return f.Get(ctx, r.URL)
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return nil, fmt.Errorf("fetch: %w", err)
+	}
+	if u.Scheme == "file" {
+		if method != http.MethodGet {
+			return nil, fmt.Errorf("fetch: method %s not supported for file://", method)
+		}
+		return getFile(u)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("fetch: unsupported scheme %q", u.Scheme)
+	}
+	var bodyReader io.Reader
+	if len(r.Body) > 0 {
+		bodyReader = bytes.NewReader(r.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range r.Header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", f.ua())
+	}
+	if req.Header.Get("Accept-Language") == "" {
+		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	}
+
+	resp, err := f.client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > MaxBody {
+		body = body[:MaxBody]
+	}
+	finalURL := u.String()
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	res := &Response{
+		URL:        finalURL,
+		StatusCode: resp.StatusCode,
+		Header:     resp.Header.Clone(),
+		Body:       body,
+	}
+	if resp.StatusCode >= 400 {
+		return res, &StatusError{URL: finalURL, Status: resp.StatusCode}
+	}
+	return res, nil
 }
 
 func getFile(u *url.URL) (*Response, error) {
@@ -142,6 +253,7 @@ func (f *Fetcher) getHTTP(ctx context.Context, u *url.URL) (*Response, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", f.ua())
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	var ent *cache.Entry
 	if f.Cache != nil {
@@ -189,20 +301,24 @@ func (f *Fetcher) getHTTP(ctx context.Context, u *url.URL) (*Response, error) {
 	if truncated {
 		body = body[:MaxBody]
 	}
+	finalURL := key
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
 	res := &Response{
-		URL:        key,
+		URL:        finalURL,
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header.Clone(),
 		Body:       body,
 	}
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNonAuthoritativeInfo {
-		if f.Cache != nil && !truncated {
+		if f.Cache != nil && !truncated && finalURL == key {
 			f.maybeStore(ctx, key, resp, body, req.Header, ent, now)
 		}
 		return res, nil
 	}
 	if resp.StatusCode >= 400 {
-		return res, &StatusError{URL: key, Status: resp.StatusCode}
+		return res, &StatusError{URL: finalURL, Status: resp.StatusCode}
 	}
 	return res, nil
 }

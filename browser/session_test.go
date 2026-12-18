@@ -164,3 +164,76 @@ func TestSessionInteractiveInput(t *testing.T) {
 	}
 }
 
+func TestSessionGA4PasswordCheckboxTabPasteAndFormSubmit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var postedBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/signin" && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			postedBody = r.Form.Encode()
+			_, _ = w.Write([]byte(`<!doctype html><title>Signed In</title><body><p id="done">ok</p></body>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<!doctype html>
+		<body style="margin:0">
+			<form action="/signin" method="POST">
+				<input id="email" name="email" type="email" style="width:200px;height:28px">
+				<input id="pw" name="pw" type="password" style="width:200px;height:28px">
+				<input id="rem" name="rem" type="checkbox" value="yes">
+			</form>
+		</body>`))
+	}))
+	defer srv.Close()
+
+	s := NewSession(ctx, nil, nil, 800, 600, 1)
+	defer s.Close()
+	tab := s.NewTab(srv.URL, true)
+	settleSession(t, s)
+
+	// Tab focuses #email, Paste inserts email, Tab moves focus to #pw.
+	s.KeyPress(Key{Name: "Tab"})
+	if tab.Focused == nil || tab.Focused.Get("id") != "email" {
+		t.Fatalf("expected Tab to focus #email, got %+v", tab.Focused)
+	}
+	s.Paste("darian@example.com\n")
+	if got := tab.Focused.Get("value"); got != "darian@example.com" {
+		t.Fatalf("paste into email = %q", got)
+	}
+
+	s.KeyPress(Key{Name: "Tab"})
+	if tab.Focused == nil || tab.Focused.Get("id") != "pw" {
+		t.Fatalf("expected second Tab to focus #pw, got %+v", tab.Focused)
+	}
+	s.Paste("s3cr3t")
+	pwBox := tab.Box.ByID("pw")
+	if pwBox == nil || !pwBox.Focused || len(pwBox.Lines) != 1 || pwBox.Lines[0].Runs[0].Text != "••••••" {
+		t.Fatalf("password field should mask with bullets and be focused: %+v", pwBox)
+	}
+
+	// Click checkbox to toggle checked state.
+	remBox := tab.Box.ByID("rem")
+	if remBox == nil {
+		t.Fatal("missing checkbox box")
+	}
+	s.Click(remBox.X+4, remBox.Y+4, 1, false)
+	if !tab.Page.Doc.ByID("rem").HasAttr("checked") {
+		t.Fatal("expected checkbox click to set checked attribute")
+	}
+
+	// Shift+Tab back to #pw and press Enter -> native POST form submission!
+	s.KeyPress(Key{Name: "Tab", Shift: true})
+	s.KeyPress(Key{Name: "Enter"})
+	settleSession(t, s)
+
+	if tab.title() != "Signed In" {
+		t.Fatalf("expected Signed In after POST form submit, got title=%q url=%q", tab.title(), tab.url())
+	}
+	if !strings.Contains(postedBody, "email=darian%40example.com") || !strings.Contains(postedBody, "pw=s3cr3t") || !strings.Contains(postedBody, "rem=yes") {
+		t.Fatalf("unexpected POST form payload: %q", postedBody)
+	}
+}
+
+

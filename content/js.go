@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/dom"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
+	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/skia"
 	"github.com/darianmavgo/chromiumgo/v8/js"
 )
@@ -355,6 +357,9 @@ func (p *Page) hostCall(a []any) (any, error) {
 	case "referrer":
 		return "", nil
 	case "cookie":
+		if p.fetcher != nil && p.fetcher.Cookies != nil && p.Base != nil {
+			return p.fetcher.Cookies.DocumentCookie(p.Base), nil
+		}
 		var parts []string
 		for k, v := range p.cookies {
 			parts = append(parts, k+"="+v)
@@ -363,6 +368,10 @@ func (p *Page) hostCall(a []any) (any, error) {
 	case "setCookie":
 		if len(a) > 1 {
 			raw := fmt.Sprint(a[1])
+			if p.fetcher != nil && p.fetcher.Cookies != nil && p.Base != nil {
+				p.fetcher.Cookies.SetDocumentCookie(p.Base, raw)
+				return nil, nil
+			}
 			if semi := strings.IndexByte(raw, ';'); semi >= 0 {
 				raw = raw[:semi]
 			}
@@ -373,22 +382,43 @@ func (p *Page) hostCall(a []any) (any, error) {
 		return nil, nil
 	case "storageGet":
 		if len(a) > 1 {
-			if v, ok := p.localStorage[fmt.Sprint(a[1])]; ok {
+			k := fmt.Sprint(a[1])
+			if p.store != nil && p.origin != "" {
+				if v, ok, err := p.store.StorageGet(p.ctxOrBG(), p.origin, k); err == nil && ok {
+					return v, nil
+				}
+				return nil, nil
+			}
+			if v, ok := p.localStorage[k]; ok {
 				return v, nil
 			}
 		}
 		return nil, nil
 	case "storageSet":
 		if len(a) > 2 {
-			p.localStorage[fmt.Sprint(a[1])] = fmt.Sprint(a[2])
+			k, v := fmt.Sprint(a[1]), fmt.Sprint(a[2])
+			if p.store != nil && p.origin != "" {
+				_ = p.store.StorageSet(p.ctxOrBG(), p.origin, k, v)
+				return nil, nil
+			}
+			p.localStorage[k] = v
 		}
 		return nil, nil
 	case "storageDel":
 		if len(a) > 1 {
-			delete(p.localStorage, fmt.Sprint(a[1]))
+			k := fmt.Sprint(a[1])
+			if p.store != nil && p.origin != "" {
+				_ = p.store.StorageDelete(p.ctxOrBG(), p.origin, k)
+				return nil, nil
+			}
+			delete(p.localStorage, k)
 		}
 		return nil, nil
 	case "storageClear":
+		if p.store != nil && p.origin != "" {
+			_ = p.store.StorageClear(p.ctxOrBG(), p.origin)
+			return nil, nil
+		}
 		p.localStorage = map[string]string{}
 		return nil, nil
 	case "imageSize":
@@ -404,11 +434,7 @@ func (p *Page) hostCall(a []any) (any, error) {
 		if len(a) > 1 {
 			n := p.JSDOM.Node(toIntAny(a[1]))
 			if isExecutableScript(n) {
-				ctx := p.ctx
-				if ctx == nil {
-					ctx = context.Background()
-				}
-				p.executeScriptNode(ctx, n, "dynamic-script")
+				p.executeScriptNode(p.ctxOrBG(), n, "dynamic-script")
 			}
 		}
 		return nil, nil
@@ -423,11 +449,7 @@ func (p *Page) hostCall(a []any) (any, error) {
 					p.stylesDirty = true
 				case "link":
 					if hasWord(n.Get("rel"), "stylesheet") && n.Get("href") != "" && p.fetcher != nil {
-						ctx := p.ctx
-						if ctx == nil {
-							ctx = context.Background()
-						}
-						if b, err := readRef(ctx, p.Base, n.Get("href"), p.fetcher); err == nil {
+						if b, err := readRef(p.ctxOrBG(), p.Base, n.Get("href"), p.fetcher); err == nil {
 							p.sheets = append(p.sheets, string(b))
 							p.sheetsDirty = true
 							p.stylesDirty = true
@@ -435,11 +457,7 @@ func (p *Page) hostCall(a []any) (any, error) {
 					}
 				case "img":
 					if src := n.Get("src"); src != "" && p.fetcher != nil {
-						ctx := p.ctx
-						if ctx == nil {
-							ctx = context.Background()
-						}
-						if b, err := readRef(ctx, p.Base, src, p.fetcher); err == nil {
+						if b, err := readRef(p.ctxOrBG(), p.Base, src, p.fetcher); err == nil {
 							if img, _, err := skia.Decode(b); err == nil {
 								p.Replaced[n] = img
 								p.boxDirty = true
@@ -457,7 +475,18 @@ func (p *Page) hostCall(a []any) (any, error) {
 			return false, nil
 		}
 		id := toIntAny(a[1])
+		method := strings.ToUpper(strings.TrimSpace(fmt.Sprint(a[2])))
+		if method == "" {
+			method = http.MethodGet
+		}
 		reqURL := fmt.Sprint(a[3])
+		hdrJSON := fmt.Sprint(a[4])
+		var bodyBytes []byte
+		if len(a) > 5 && a[5] != nil {
+			if s := fmt.Sprint(a[5]); s != "" {
+				bodyBytes = []byte(s)
+			}
+		}
 		u, err := url.Parse(reqURL)
 		if err != nil {
 			p.Runtime.Post(func() {
@@ -465,7 +494,10 @@ func (p *Page) hostCall(a []any) (any, error) {
 			})
 			return true, nil
 		}
-		if u.Scheme == "file" && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
+		if p.Base != nil {
+			u = p.Base.ResolveReference(u)
+		}
+		if u.Scheme == "file" && p.Base != nil && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
 			p.Runtime.Post(func() {
 				_, _ = p.Runtime.Call("__fetchDone", id, false, 0, "", "", "blocked file URL from http(s)")
 			})
@@ -474,13 +506,33 @@ func (p *Page) hostCall(a []any) (any, error) {
 		if p.fetcher == nil {
 			return false, nil
 		}
-		ctx := p.ctx
-		if ctx == nil {
-			ctx = context.Background()
+		reqHeader := make(http.Header)
+		if hdrJSON != "" && hdrJSON != "{}" {
+			var parsed map[string]string
+			if err := json.Unmarshal([]byte(hdrJSON), &parsed); err == nil {
+				for k, v := range parsed {
+					reqHeader.Set(k, v)
+				}
+			}
 		}
+		if p.Base != nil && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
+			if reqHeader.Get("Referer") == "" {
+				reqHeader.Set("Referer", p.Base.String())
+			}
+			if method != http.MethodGet && method != http.MethodHead && reqHeader.Get("Origin") == "" {
+				reqHeader.Set("Origin", p.Base.Scheme+"://"+p.Base.Host)
+			}
+		}
+		ctx := p.ctxOrBG()
+		resolvedURL := u.String()
 		p.Runtime.Begin()
 		go func() {
-			res, err := p.fetcher.Get(ctx, reqURL)
+			res, err := p.fetcher.Do(ctx, fetch.Request{
+				Method: method,
+				URL:    resolvedURL,
+				Header: reqHeader,
+				Body:   bodyBytes,
+			})
 			p.Runtime.Post(func() {
 				defer p.Runtime.Done()
 				if err != nil && (res == nil || len(res.Body) == 0) {
@@ -505,6 +557,13 @@ func (p *Page) hostCall(a []any) (any, error) {
 		return nil, nil
 	}
 	return nil, nil
+}
+
+func (p *Page) ctxOrBG() context.Context {
+	if p != nil && p.ctx != nil {
+		return p.ctx
+	}
+	return context.Background()
 }
 
 func (p *Page) handleCanvasOp(args []any) any {

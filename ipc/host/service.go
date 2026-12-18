@@ -430,6 +430,16 @@ func (s *Service) handlers() map[string]uilink.Handler {
 			}
 			return OKResult{OK: true}, nil
 		},
+		MethodInputPaste: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p PasteParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Paste(p.Text) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
 		MethodFrameSnapshot: func(ctx context.Context, c *uilink.Call) (any, error) {
 			var p SnapshotParams
 			if err := c.Decode(&p); err != nil {

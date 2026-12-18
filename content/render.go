@@ -23,6 +23,7 @@ import (
 	"github.com/darianmavgo/chromiumgo/blink/paint"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/skia"
+	"github.com/darianmavgo/chromiumgo/store"
 	"github.com/darianmavgo/chromiumgo/v8/js"
 	"github.com/darianmavgo/chromiumgo/v8/wasm"
 )
@@ -35,6 +36,7 @@ type Options struct {
 	ViewportWidth       float64
 	ViewportHeight      float64
 	Fetcher             *fetch.Fetcher
+	Store               *store.Store  // optional persistent profile store for origin localStorage
 	NoJS                bool          // disable JavaScript execution
 	Settle              time.Duration // virtual clock settle duration after load
 	SkipExternalScripts bool          // run inline scripts without fetching external src
@@ -69,6 +71,8 @@ type Page struct {
 	ruleSet             *css.RuleSet
 	sheetsDirty         bool
 	fetcher             *fetch.Fetcher
+	store               *store.Store
+	origin              string
 	ctx                 context.Context
 	cookies             map[string]string
 	localStorage        map[string]string
@@ -101,10 +105,15 @@ func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
 
 // Layout lays the page out at the given viewport width.
 func (p *Page) Layout(width float64) *layout.Box {
+	return p.LayoutFocused(width, nil)
+}
+
+// LayoutFocused lays the page out with optional focused form element for caret/focus ring.
+func (p *Page) LayoutFocused(width float64, focused *dom.Node) *layout.Box {
 	if p.stylesDirty || p.Styles == nil {
 		p.RefreshStyles()
 	}
-	return layout.Layout(p.Doc, p.Styles, p.Replaced, p.fonts, width)
+	return layout.LayoutWithFocus(p.Doc, p.Styles, p.Replaced, p.fonts, width, focused)
 }
 
 // Load fetches raw and everything the page needs to be laid out: style
@@ -178,6 +187,10 @@ func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Option
 	if vh <= 0 {
 		vh = 600
 	}
+	origin := ""
+	if base != nil && (base.Scheme == "http" || base.Scheme == "https") && base.Host != "" {
+		origin = base.Scheme + "://" + base.Host
+	}
 	out := &Page{
 		URL:                 abs,
 		Doc:                 doc,
@@ -185,6 +198,8 @@ func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Option
 		Replaced:            map[*dom.Node]image.Image{},
 		fonts:               skia.NewFonts(),
 		fetcher:             f,
+		store:               opt.Store,
+		origin:              origin,
 		ctx:                 ctx,
 		viewportW:           vw,
 		viewportH:           vh,

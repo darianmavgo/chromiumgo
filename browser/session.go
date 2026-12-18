@@ -389,6 +389,7 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 	width := float64(s.cssW)
 	height := float64(s.cssH)
 	f := s.fetcher
+	st := s.store
 	histCopy := s.history.list()
 
 	s.Go(func() {
@@ -398,12 +399,14 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 				ViewportWidth:  width,
 				ViewportHeight: height,
 				Fetcher:        f,
+				Store:          st,
 			})
 		} else {
 			r.Page, r.Err = content.LoadWithOptions(ctx, e.URL, content.Options{
 				ViewportWidth:  width,
 				ViewportHeight: height,
 				Fetcher:        f,
+				Store:          st,
 			})
 		}
 		if r.Err != nil && ctx.Err() == nil {
@@ -509,11 +512,23 @@ func (s *Session) relayoutTab(t *Tab) {
 		return
 	}
 	if float64(s.cssW) != t.BoxW || t.Box == nil {
-		t.Box = t.Page.Layout(float64(s.cssW))
+		t.Box = t.Page.LayoutFocused(float64(s.cssW), t.Focused)
 		t.BoxW = float64(s.cssW)
 		_, t.DocH = t.Box.Extent()
 	}
 	s.clampTabScroll(t)
+}
+
+func (s *Session) refreshTabLayout(t *Tab) {
+	if t == nil || t.Page == nil {
+		return
+	}
+	t.Box = t.Page.LayoutFocused(float64(s.cssW), t.Focused)
+	t.BoxW = float64(s.cssW)
+	_, t.DocH = t.Box.Extent()
+	s.clampTabScroll(t)
+	s.dirtyFrame = true
+	s.dirtyState = true
 }
 
 func (s *Session) maxScroll(t *Tab) float64 {
@@ -580,7 +595,11 @@ func (s *Session) Hover(cssX, cssY float64) (linkURL, cursor string) {
 			case "button":
 				cursor = "pointer"
 			case "input", "textarea":
-				cursor = "text"
+				if strings.EqualFold(el.Get("type"), "checkbox") || strings.EqualFold(el.Get("type"), "radio") || strings.EqualFold(el.Get("type"), "submit") {
+					cursor = "pointer"
+				} else {
+					cursor = "text"
+				}
 			}
 		}
 	}
@@ -604,6 +623,59 @@ func closestInteractive(n *dom.Node) *dom.Node {
 	return nil
 }
 
+func closestForm(n *dom.Node) *dom.Node {
+	for ; n != nil; n = n.Parent {
+		if n.Type == dom.TypeElement && n.Tag == "form" {
+			return n
+		}
+	}
+	return nil
+}
+
+func (s *Session) setFocus(t *Tab, next *dom.Node) {
+	if t == nil || t.Focused == next {
+		return
+	}
+	prev := t.Focused
+	t.Focused = next
+	if t.Page != nil && t.Page.Runtime != nil && t.Page.JSDOM != nil {
+		if prev != nil {
+			pid := t.Page.JSDOM.ID(prev)
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("blur", { bubbles: false })); })();`, pid), "blur")
+		}
+		if next != nil {
+			fid := t.Page.JSDOM.ID(next)
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("focus", { bubbles: false })); })();`, fid), "focus")
+		}
+	}
+	s.refreshTabLayout(t)
+}
+
+func focusableInputs(doc *dom.Node) []*dom.Node {
+	var out []*dom.Node
+	if doc == nil {
+		return nil
+	}
+	doc.Walk(func(n *dom.Node) {
+		if n.Type != dom.TypeElement {
+			return
+		}
+		if n.HasAttr("hidden") || n.HasAttr("disabled") {
+			return
+		}
+		if n.Tag == "textarea" {
+			out = append(out, n)
+			return
+		}
+		if n.Tag == "input" {
+			if !strings.EqualFold(n.Get("type"), "hidden") {
+				out = append(out, n)
+			}
+		}
+	})
+	return out
+}
+
 // Click handles a mouse click at CSS viewport coordinates (cssX, cssY).
 // button 1 = primary, button 2 = middle (opens links in new background tab).
 // openInNewTab (e.g. Cmd+Click on macOS) opens links in a new tab.
@@ -614,25 +686,30 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 	}
 	n := t.Box.HitTest(cssX, cssY+t.ScrollY)
 	if n == nil {
-		t.Focused = nil
+		s.setFocus(t, nil)
 		return
 	}
-	prevFocused := t.Focused
-	if el := closestInteractive(n); el != nil && (el.Tag == "input" || el.Tag == "textarea") {
-		t.Focused = el
+	inter := closestInteractive(n)
+	if inter != nil && (inter.Tag == "input" || inter.Tag == "textarea") {
+		s.setFocus(t, inter)
+		// Toggle checkbox checked state on click.
+		if inter.Tag == "input" && strings.EqualFold(inter.Get("type"), "checkbox") {
+			if inter.HasAttr("checked") {
+				inter.RemoveAttr("checked")
+			} else {
+				inter.SetAttr("checked", "")
+			}
+			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+				cid := t.Page.JSDOM.ID(inter)
+				_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) { el.checked = %v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); } })();`, cid, inter.HasAttr("checked")), "checkbox")
+			}
+			s.refreshTabLayout(t)
+		}
 	} else {
-		t.Focused = nil
+		s.setFocus(t, nil)
 	}
-	// Dispatch blur/focus/click JS events if the page has a live JS runtime.
+	// Dispatch click JS event if the page has a live JS runtime.
 	if t.Page.Runtime != nil && t.Page.JSDOM != nil {
-		if prevFocused != nil && prevFocused != t.Focused {
-			pid := t.Page.JSDOM.ID(prevFocused)
-			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("blur", { bubbles: false })); })();`, pid), "blur")
-		}
-		if t.Focused != nil && t.Focused != prevFocused {
-			fid := t.Page.JSDOM.ID(t.Focused)
-			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("focus", { bubbles: false })); })();`, fid), "focus")
-		}
 		el := n
 		if el.Type != dom.TypeElement {
 			el = el.Parent
@@ -640,11 +717,7 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 		if el != nil && el.Type == dom.TypeElement {
 			id := t.Page.JSDOM.ID(el)
 			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: %g, clientY: %g })); })();`, id, cssX, cssY), "click")
-			t.Box = t.Page.Layout(float64(s.cssW))
-			t.BoxW = float64(s.cssW)
-			_, t.DocH = t.Box.Extent()
-			s.dirtyFrame = true
-			s.dirtyState = true
+			s.refreshTabLayout(t)
 		}
 	}
 
@@ -691,21 +764,140 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 	}
 }
 
-// KeyPress handles focused form input typing and page-level navigation shortcuts.
+// Paste inserts clipboard text into the active tab's focused input/textarea
+// and dispatches a JS input event.
+func (s *Session) Paste(text string) {
+	t := s.ActiveTab()
+	if t == nil || t.Focused == nil || t.Page == nil || text == "" {
+		return
+	}
+	if t.Focused.Tag == "input" {
+		// Strip newlines for single-line inputs.
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "")
+	}
+	if text == "" {
+		return
+	}
+	cur := t.Focused.Get("value") + text
+	t.Focused.SetAttr("value", cur)
+	if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+		id := t.Page.JSDOM.ID(t.Focused)
+		_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) { el.value = %q; el.dispatchEvent(new Event("input", { bubbles: true })); } })();`, id, cur), "paste")
+	}
+	s.refreshTabLayout(t)
+}
+
+func (s *Session) submitNativeForm(t *Tab, form *dom.Node) {
+	if t == nil || t.Page == nil || form == nil {
+		return
+	}
+	action := strings.TrimSpace(form.Get("action"))
+	if action == "" {
+		action = t.url()
+	}
+	targetURL, err := t.Page.Resolve(action)
+	if err != nil {
+		return
+	}
+	vals := url.Values{}
+	form.Walk(func(n *dom.Node) {
+		if n.Type != dom.TypeElement || (n.Tag != "input" && n.Tag != "textarea") {
+			return
+		}
+		name := n.Get("name")
+		if name == "" || n.HasAttr("disabled") {
+			return
+		}
+		inType := strings.ToLower(strings.TrimSpace(n.Get("type")))
+		if (inType == "checkbox" || inType == "radio") && !n.HasAttr("checked") {
+			return
+		}
+		vals.Add(name, n.Get("value"))
+	})
+	if strings.EqualFold(strings.TrimSpace(form.Get("method")), "post") {
+		// Perform POST navigation via Fetcher.Do in background and install resulting page.
+		s.stopTab(t)
+		t.Gen++
+		gen := t.Gen
+		ctx, cancel := context.WithCancel(s.ctx)
+		t.Cancel = cancel
+		t.Loading = true
+		t.Pending, t.PendKnd = Entry{URL: targetURL}, loadNew
+		s.dirtyState = true
+		width, height := float64(s.cssW), float64(s.cssH)
+		f, st := s.fetcher, s.store
+		body := []byte(vals.Encode())
+		s.Go(func() {
+			r := TabLoadResult{TabID: t.ID, Gen: gen, Kind: loadNew, Request: targetURL, Width: width}
+			hdr := make(map[string][]string)
+			hdr["Content-Type"] = []string{"application/x-www-form-urlencoded"}
+			res, err := f.Do(ctx, fetch.Request{Method: "POST", URL: targetURL, Header: hdr, Body: body})
+			if err != nil && (res == nil || len(res.Body) == 0) {
+				r.Err = err
+			} else {
+				finalURL := targetURL
+				if res.URL != "" {
+					finalURL = res.URL
+				}
+				r.Page, r.Err = content.LoadHTMLWithOptions(ctx, finalURL, string(res.Body), content.Options{
+					ViewportWidth:  width,
+					ViewportHeight: height,
+					Fetcher:        f,
+					Store:          st,
+				})
+			}
+			if r.Err == nil && r.Page != nil {
+				r.Box = r.Page.Layout(width)
+			}
+			select {
+			case s.loads <- r:
+			case <-ctx.Done():
+			}
+		})
+		return
+	}
+	u, err := url.Parse(targetURL)
+	if err != nil {
+		return
+	}
+	u.RawQuery = vals.Encode()
+	s.startTab(t, Entry{URL: u.String()}, loadNew)
+}
+
+// KeyPress handles focused form input typing, Tab focus cycling, and navigation shortcuts.
 func (s *Session) KeyPress(k Key) {
 	t := s.ActiveTab()
+	if t != nil && t.Page != nil && k.Name == "Tab" && !k.Ctrl && !k.Alt {
+		inputs := focusableInputs(t.Page.Doc)
+		if len(inputs) > 0 {
+			idx := -1
+			for i, el := range inputs {
+				if el == t.Focused {
+					idx = i
+					break
+				}
+			}
+			if k.Shift {
+				if idx <= 0 {
+					idx = len(inputs) - 1
+				} else {
+					idx--
+				}
+			} else {
+				idx = (idx + 1) % len(inputs)
+			}
+			s.setFocus(t, inputs[idx])
+			return
+		}
+	}
 	if t != nil && t.Focused != nil && t.Page != nil && !k.Ctrl && !k.Alt {
 		if k.Name == "Escape" {
-			prev := t.Focused
-			t.Focused = nil
-			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
-				pid := t.Page.JSDOM.ID(prev)
-				_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new Event("blur", { bubbles: false })); })();`, pid), "blur")
-			}
-			s.dirtyFrame = true
+			s.setFocus(t, nil)
 			return
 		}
 		if k.Name == "Enter" {
+			form := closestForm(t.Focused)
+			shouldSubmit := form != nil
 			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
 				id := t.Page.JSDOM.ID(t.Focused)
 				_ = t.Page.Eval(fmt.Sprintf(`(function(){
@@ -714,21 +906,27 @@ func (s *Session) KeyPress(k Key) {
 					el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
 					el.dispatchEvent(new Event("change", { bubbles: true }));
 					let p = el.parentNode;
+					globalThis.__lastSubmitDefaultPrevented = false;
 					while (p) {
 						if (p.tagName === "FORM") {
-							p.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+							const ev = new Event("submit", { bubbles: true, cancelable: true });
+							p.dispatchEvent(ev);
+							globalThis.__lastSubmitDefaultPrevented = !!ev.defaultPrevented;
 							break;
 						}
 						p = p.parentNode;
 					}
 					el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
 				})();`, id), "enter")
-				t.Box = t.Page.Layout(float64(s.cssW))
-				t.BoxW = float64(s.cssW)
-				_, t.DocH = t.Box.Extent()
-				s.clampTabScroll(t)
-				s.dirtyFrame = true
-				s.dirtyState = true
+				if v, err := t.Page.Runtime.VM().Eval(`Boolean(globalThis.__lastSubmitDefaultPrevented)`, 0); err == nil {
+					if prevented, ok := v.(bool); ok && prevented {
+						shouldSubmit = false
+					}
+				}
+				s.refreshTabLayout(t)
+			}
+			if shouldSubmit && form != nil && strings.TrimSpace(form.Get("action")) != "" {
+				s.submitNativeForm(t, form)
 			}
 			return
 		}
@@ -760,12 +958,7 @@ func (s *Session) KeyPress(k Key) {
 					el.dispatchEvent(new KeyboardEvent("keyup", { key: %q, bubbles: true }));
 				})();`, id, keyName, cur, keyName), "input")
 			}
-			t.Box = t.Page.Layout(float64(s.cssW))
-			t.BoxW = float64(s.cssW)
-			_, t.DocH = t.Box.Extent()
-			s.clampTabScroll(t)
-			s.dirtyFrame = true
-			s.dirtyState = true
+			s.refreshTabLayout(t)
 			return
 		}
 	}
