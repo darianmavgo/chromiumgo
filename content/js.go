@@ -1,0 +1,609 @@
+package content
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/darianmavgo/chromiumgo/blink/css"
+	"github.com/darianmavgo/chromiumgo/blink/dom"
+	"github.com/darianmavgo/chromiumgo/blink/layout"
+	"github.com/darianmavgo/chromiumgo/skia"
+	"github.com/darianmavgo/chromiumgo/v8/js"
+)
+
+// ConsoleEntry records one console.* call or uncaught error from page scripts.
+type ConsoleEntry struct {
+	Level string
+	Text  string
+}
+
+// isExecutableScript reports whether a <script> element holds JavaScript.
+func isExecutableScript(n *dom.Node) bool {
+	if n == nil || n.Type != dom.TypeElement || n.Tag != "script" {
+		return false
+	}
+	t := strings.ToLower(strings.TrimSpace(n.Get("type")))
+	if i := strings.IndexByte(t, ';'); i >= 0 {
+		t = strings.TrimSpace(t[:i])
+	}
+	switch t {
+	case "", "text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript", "module":
+		return true
+	}
+	return false
+}
+
+func hasExecutableScripts(doc *dom.Node) bool {
+	found := false
+	doc.Walk(func(n *dom.Node) {
+		if !found && isExecutableScript(n) {
+			found = true
+		}
+	})
+	return found
+}
+
+// Close releases the page's JavaScript runtime if one was started.
+func (p *Page) Close() error {
+	if p != nil && p.Runtime != nil {
+		err := p.Runtime.Close()
+		p.Runtime = nil
+		return err
+	}
+	return nil
+}
+
+// EnsureJS starts the page's JavaScript runtime and runs the DOM/BOM prelude
+// if it has not been started yet.
+func (p *Page) EnsureJS() error {
+	if p.Runtime != nil {
+		return nil
+	}
+	rt, err := js.New(js.Options{
+		Virtual: !p.wallClock,
+		Console: func(level, msg string) {
+			p.Console = append(p.Console, ConsoleEntry{Level: level, Text: msg})
+		},
+	})
+	if err != nil {
+		return err
+	}
+	p.Runtime = rt
+	p.JSDOM = js.BindDOM(rt, p.Doc, p)
+	if p.cookies == nil {
+		p.cookies = map[string]string{}
+	}
+	if p.localStorage == nil {
+		p.localStorage = map[string]string{}
+	}
+	if p.viewportW <= 0 {
+		p.viewportW = DefaultViewport
+	}
+	if p.viewportH <= 0 {
+		p.viewportH = 600
+	}
+	if err := rt.Register("__host", p.hostCall); err != nil {
+		rt.Close()
+		p.Runtime = nil
+		return err
+	}
+	if err := rt.RunPrelude(); err != nil {
+		rt.Close()
+		p.Runtime = nil
+		return err
+	}
+	return nil
+}
+
+// Eval runs src in the page's JavaScript runtime and refreshes styles if the DOM changed.
+func (p *Page) Eval(src, name string) error {
+	if err := p.EnsureJS(); err != nil {
+		return err
+	}
+	err := p.Runtime.Eval(src, name)
+	if err != nil {
+		p.JSErrors = append(p.JSErrors, err)
+	}
+	if p.stylesDirty {
+		p.RefreshStyles()
+	}
+	return err
+}
+
+// RefreshStyles recomputes CSS styles from current <style> and <link> elements.
+func (p *Page) RefreshStyles() {
+	if p.ruleSet == nil || p.sheetsDirty {
+		order := 0
+		rules := css.Parse(css.UserAgent, css.OriginUA, &order)
+		for _, sheet := range p.sheets {
+			rules = append(rules, css.Parse(sheet, css.OriginAuthor, &order)...)
+		}
+		p.ruleSet = css.NewRuleSet(rules)
+		p.sheetsDirty = false
+	}
+	p.Styles = p.ruleSet.Apply(p.Doc)
+	p.stylesDirty = false
+	p.boxDirty = true
+}
+
+func (p *Page) runDocumentScripts(ctx context.Context, settle time.Duration) error {
+	if err := p.EnsureJS(); err != nil {
+		return err
+	}
+	p.ctx = ctx
+	var scripts []*dom.Node
+	p.Doc.Walk(func(n *dom.Node) {
+		if isExecutableScript(n) {
+			scripts = append(scripts, n)
+		}
+	})
+	p.Runtime.Eval(`globalThis.__readyState = "loading";`, "readyState")
+	for i, s := range scripts {
+		if ctx.Err() != nil {
+			break
+		}
+		p.executeScriptNode(ctx, s, fmt.Sprintf("script#%d", i))
+	}
+	p.Runtime.Eval(`
+		globalThis.__readyState = "interactive";
+		document.dispatchEvent(new Event("readystatechange"));
+		document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+		globalThis.__readyState = "complete";
+		document.dispatchEvent(new Event("readystatechange"));
+		window.dispatchEvent(new Event("load"));
+	`, "lifecycle")
+
+	if settle <= 0 {
+		settle = 150 * time.Millisecond
+	}
+	_ = p.Runtime.Settle(ctx, settle, 2*time.Second)
+	p.JSErrors = append(p.JSErrors[:0], p.Runtime.Errors()...)
+	if p.stylesDirty {
+		p.RefreshStyles()
+	}
+	return nil
+}
+
+func (p *Page) executeScriptNode(ctx context.Context, s *dom.Node, fallbackName string) {
+	if p.Runtime == nil || s == nil {
+		return
+	}
+	id := p.JSDOM.ID(s)
+	_, _ = p.Runtime.Call("__markStarted", id)
+
+	srcAttr := strings.TrimSpace(s.Get("src"))
+	var code string
+	name := fallbackName
+	if srcAttr != "" {
+		if p.skipExternalScripts {
+			return
+		}
+		b, err := readRef(ctx, p.Base, srcAttr, p.fetcher)
+		if err != nil {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("script %s: %v", srcAttr, err))
+			_, _ = p.Runtime.Call("__loaded", id, false)
+			return
+		}
+		code = string(b)
+		name = srcAttr
+	} else {
+		code = s.TextContent()
+	}
+	if strings.TrimSpace(code) == "" {
+		if srcAttr != "" {
+			_, _ = p.Runtime.Call("__loaded", id, true)
+		}
+		return
+	}
+	p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
+	p.ScriptsRun++
+	if err := p.Runtime.Eval(code, name); err != nil {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("script-err(%s): %v", name, err))
+	}
+	p.Runtime.Eval(`globalThis.__currentScript = null; void 0;`, "")
+	if srcAttr != "" {
+		_, _ = p.Runtime.Call("__loaded", id, true)
+	}
+}
+
+// ---- js.Host implementation -------------------------------------------------
+
+func (p *Page) ensureBox() *layout.Box {
+	if p.stylesDirty || p.Styles == nil {
+		p.RefreshStyles()
+	}
+	w := p.viewportW
+	if w <= 0 {
+		w = DefaultViewport
+	}
+	if p.boxDirty || p.lastBox == nil || p.lastWidth != w {
+		p.lastBox = layout.Layout(p.Doc, p.Styles, p.Replaced, p.fonts, w)
+		p.lastWidth = w
+		p.boxDirty = false
+	}
+	return p.lastBox
+}
+
+func findBoxForNode(b *layout.Box, target *dom.Node) *layout.Box {
+	if b == nil || target == nil {
+		return nil
+	}
+	if b.Node == target {
+		return b
+	}
+	for _, c := range b.Children {
+		if f := findBoxForNode(c, target); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// Rect returns the border box of n relative to the viewport.
+func (p *Page) Rect(n *dom.Node) (x, y, w, h float64, ok bool) {
+	b := findBoxForNode(p.ensureBox(), n)
+	if b == nil {
+		return 0, 0, 0, 0, false
+	}
+	return b.X - p.scrollX, b.Y - p.scrollY, b.W, b.H, true
+}
+
+// ComputedStyle returns a computed CSS property string for n.
+func (p *Page) ComputedStyle(n *dom.Node, prop string) string {
+	if p.stylesDirty || p.Styles == nil {
+		p.RefreshStyles()
+	}
+	st := p.Styles[n]
+	if st == nil {
+		st = css.Initial()
+	}
+	switch strings.ToLower(prop) {
+	case "display":
+		return st.Display
+	case "color":
+		return fmt.Sprintf("rgb(%d, %d, %d)", st.Color.R, st.Color.G, st.Color.B)
+	case "background-color":
+		if st.Background.A == 0 {
+			return "rgba(0, 0, 0, 0)"
+		}
+		return fmt.Sprintf("rgb(%d, %d, %d)", st.Background.R, st.Background.G, st.Background.B)
+	case "font-size":
+		return fmt.Sprintf("%gpx", st.FontSize)
+	case "font-weight":
+		return strconv.Itoa(st.FontWeight)
+	case "font-style":
+		return st.FontStyle
+	case "font-family":
+		return st.FontFamily
+	case "text-align":
+		return st.TextAlign
+	case "white-space":
+		return st.WhiteSpace
+	case "width":
+		if st.Width.Unit == css.UnitPx {
+			return fmt.Sprintf("%gpx", st.Width.Value)
+		}
+		if _, _, w, _, ok := p.Rect(n); ok {
+			return fmt.Sprintf("%gpx", w)
+		}
+		return "auto"
+	case "height":
+		if st.Height.Unit == css.UnitPx {
+			return fmt.Sprintf("%gpx", st.Height.Value)
+		}
+		if _, _, _, h, ok := p.Rect(n); ok {
+			return fmt.Sprintf("%gpx", h)
+		}
+		return "auto"
+	}
+	return ""
+}
+
+// Viewport returns the viewport size and scroll offset.
+func (p *Page) Viewport() (w, h, scrollX, scrollY float64) {
+	w, h = p.viewportW, p.viewportH
+	if w <= 0 {
+		w = DefaultViewport
+	}
+	if h <= 0 {
+		h = 600
+	}
+	return w, h, p.scrollX, p.scrollY
+}
+
+// ScrollTo updates the page scroll offset.
+func (p *Page) ScrollTo(x, y float64) {
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	p.scrollX, p.scrollY = x, y
+}
+
+// Changed marks style and layout stale after a DOM mutation.
+func (p *Page) Changed() {
+	p.stylesDirty = true
+	p.boxDirty = true
+}
+
+// ---- __host bridge ----------------------------------------------------------
+
+func (p *Page) hostCall(a []any) (any, error) {
+	if len(a) == 0 {
+		return nil, nil
+	}
+	op := fmt.Sprint(a[0])
+	switch op {
+	case "url":
+		return p.URL, nil
+	case "userAgent":
+		if p.fetcher != nil && p.fetcher.UserAgent != "" {
+			return p.fetcher.UserAgent, nil
+		}
+		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ChromiumGo/0.1", nil
+	case "referrer":
+		return "", nil
+	case "cookie":
+		var parts []string
+		for k, v := range p.cookies {
+			parts = append(parts, k+"="+v)
+		}
+		return strings.Join(parts, "; "), nil
+	case "setCookie":
+		if len(a) > 1 {
+			raw := fmt.Sprint(a[1])
+			if semi := strings.IndexByte(raw, ';'); semi >= 0 {
+				raw = raw[:semi]
+			}
+			if k, v, ok := strings.Cut(strings.TrimSpace(raw), "="); ok {
+				p.cookies[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return nil, nil
+	case "storageGet":
+		if len(a) > 1 {
+			if v, ok := p.localStorage[fmt.Sprint(a[1])]; ok {
+				return v, nil
+			}
+		}
+		return nil, nil
+	case "storageSet":
+		if len(a) > 2 {
+			p.localStorage[fmt.Sprint(a[1])] = fmt.Sprint(a[2])
+		}
+		return nil, nil
+	case "storageDel":
+		if len(a) > 1 {
+			delete(p.localStorage, fmt.Sprint(a[1]))
+		}
+		return nil, nil
+	case "storageClear":
+		p.localStorage = map[string]string{}
+		return nil, nil
+	case "imageSize":
+		if len(a) > 1 {
+			n := p.JSDOM.Node(toIntAny(a[1]))
+			if img, ok := p.Replaced[n]; ok && img != nil {
+				b := img.Bounds()
+				return []any{b.Dx(), b.Dy()}, nil
+			}
+		}
+		return nil, nil
+	case "script":
+		if len(a) > 1 {
+			n := p.JSDOM.Node(toIntAny(a[1]))
+			if isExecutableScript(n) {
+				ctx := p.ctx
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				p.executeScriptNode(ctx, n, "dynamic-script")
+			}
+		}
+		return nil, nil
+	case "resource":
+		if len(a) > 1 {
+			n := p.JSDOM.Node(toIntAny(a[1]))
+			if n != nil {
+				switch n.Tag {
+				case "style":
+					p.sheets = append(p.sheets, n.TextContent())
+					p.sheetsDirty = true
+					p.stylesDirty = true
+				case "link":
+					if hasWord(n.Get("rel"), "stylesheet") && n.Get("href") != "" && p.fetcher != nil {
+						ctx := p.ctx
+						if ctx == nil {
+							ctx = context.Background()
+						}
+						if b, err := readRef(ctx, p.Base, n.Get("href"), p.fetcher); err == nil {
+							p.sheets = append(p.sheets, string(b))
+							p.sheetsDirty = true
+							p.stylesDirty = true
+						}
+					}
+				case "img":
+					if src := n.Get("src"); src != "" && p.fetcher != nil {
+						ctx := p.ctx
+						if ctx == nil {
+							ctx = context.Background()
+						}
+						if b, err := readRef(ctx, p.Base, src, p.fetcher); err == nil {
+							if img, _, err := skia.Decode(b); err == nil {
+								p.Replaced[n] = img
+								p.boxDirty = true
+							}
+						}
+					}
+				}
+			}
+		}
+		return nil, nil
+	case "canvas":
+		return p.handleCanvasOp(a[1:]), nil
+	case "fetch":
+		if len(a) < 5 {
+			return false, nil
+		}
+		id := toIntAny(a[1])
+		reqURL := fmt.Sprint(a[3])
+		u, err := url.Parse(reqURL)
+		if err != nil {
+			p.Runtime.Post(func() {
+				_, _ = p.Runtime.Call("__fetchDone", id, false, 0, "", "", err.Error())
+			})
+			return true, nil
+		}
+		if u.Scheme == "file" && (p.Base.Scheme == "http" || p.Base.Scheme == "https") {
+			p.Runtime.Post(func() {
+				_, _ = p.Runtime.Call("__fetchDone", id, false, 0, "", "", "blocked file URL from http(s)")
+			})
+			return true, nil
+		}
+		if p.fetcher == nil {
+			return false, nil
+		}
+		ctx := p.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		p.Runtime.Begin()
+		go func() {
+			res, err := p.fetcher.Get(ctx, reqURL)
+			p.Runtime.Post(func() {
+				defer p.Runtime.Done()
+				if err != nil && (res == nil || len(res.Body) == 0) {
+					_, _ = p.Runtime.Call("__fetchDone", id, false, 0, "", "", err.Error())
+					return
+				}
+				hdrs := map[string]string{}
+				for k, vs := range res.Header {
+					if len(vs) > 0 {
+						hdrs[strings.ToLower(k)] = strings.Join(vs, ", ")
+					}
+				}
+				hb, _ := json.Marshal(hdrs)
+				_, _ = p.Runtime.Call("__fetchDone", id, true, res.StatusCode, res.URL, string(hb), string(res.Body))
+			})
+		}()
+		return true, nil
+	case "pushState", "replaceState":
+		if len(a) > 1 {
+			p.URL = fmt.Sprint(a[1])
+		}
+		return nil, nil
+	}
+	return nil, nil
+}
+
+func (p *Page) handleCanvasOp(args []any) any {
+	if len(args) < 6 {
+		return nil
+	}
+	sub := fmt.Sprint(args[0])
+	n := p.JSDOM.Node(toIntAny(args[1]))
+	if n == nil {
+		return nil
+	}
+	img, ok := p.Replaced[n].(*image.NRGBA)
+	if !ok || img == nil {
+		w, h := canvasPixels(n)
+		img = image.NewNRGBA(image.Rect(0, 0, w, h))
+		p.Replaced[n] = img
+		p.boxDirty = true
+	}
+	x, y, w, h := toFloatAny(args[2]), toFloatAny(args[3]), toFloatAny(args[4]), toFloatAny(args[5])
+	switch sub {
+	case "fillRect":
+		colStr := "#000000"
+		alpha := 1.0
+		if len(args) > 6 {
+			colStr = fmt.Sprint(args[6])
+		}
+		if len(args) > 7 {
+			alpha = toFloatAny(args[7])
+		}
+		c, _, ok := css.ParseColor(colStr)
+		if !ok {
+			c = color.NRGBA{0, 0, 0, 255}
+		}
+		if alpha < 1 {
+			if alpha < 0 {
+				alpha = 0
+			}
+			c.A = uint8(math.Round(float64(c.A) * alpha))
+		}
+		skia.FillRect(img, x, y, w, h, c)
+	case "clearRect":
+		x0, y0 := max(int(math.Floor(x)), 0), max(int(math.Floor(y)), 0)
+		x1, y1 := min(int(math.Ceil(x+w)), img.Bounds().Max.X), min(int(math.Ceil(y+h)), img.Bounds().Max.Y)
+		for py := y0; py < y1; py++ {
+			for px := x0; px < x1; px++ {
+				off := img.PixOffset(px, py)
+				img.Pix[off], img.Pix[off+1], img.Pix[off+2], img.Pix[off+3] = 0, 0, 0, 0
+			}
+		}
+	case "strokeRect":
+		colStr := "#000000"
+		lw := 1.0
+		if len(args) > 6 {
+			colStr = fmt.Sprint(args[6])
+		}
+		if len(args) > 7 {
+			lw = toFloatAny(args[7])
+		}
+		if lw <= 0 {
+			lw = 1
+		}
+		c, _, ok := css.ParseColor(colStr)
+		if !ok {
+			c = color.NRGBA{0, 0, 0, 255}
+		}
+		skia.FillRect(img, x, y, w, lw, c)
+		skia.FillRect(img, x, y+h-lw, w, lw, c)
+		skia.FillRect(img, x, y, lw, h, c)
+		skia.FillRect(img, x+w-lw, y, lw, h, c)
+	}
+	return nil
+}
+
+func toIntAny(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case string:
+		n, _ := strconv.Atoi(x)
+		return n
+	}
+	return 0
+}
+
+func toFloatAny(v any) float64 {
+	switch x := v.(type) {
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case float64:
+		return x
+	case string:
+		f, _ := strconv.ParseFloat(x, 64)
+		return f
+	}
+	return 0
+}

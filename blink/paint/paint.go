@@ -80,8 +80,15 @@ func (p painter) box(b *layout.Box) {
 	if b == nil {
 		return
 	}
+	if b.Style != nil && b.Style.Opacity <= 0 {
+		return
+	}
 	if b.Style != nil && b.Style.HasBG {
-		p.rect(b.X, b.Y, b.W, b.H, b.Style.Background)
+		bg := b.Style.Background
+		if b.Style.Opacity < 1 {
+			bg.A = uint8(math.Round(float64(bg.A) * b.Style.Opacity))
+		}
+		p.rect(b.X, b.Y, b.W, b.H, bg)
 	}
 	p.border(b)
 	if b.Image != nil && b.ContentW > 0 && b.ContentH > 0 {

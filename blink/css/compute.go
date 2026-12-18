@@ -15,6 +15,7 @@ type Style struct {
 	Color      color.NRGBA
 	Background color.NRGBA
 	HasBG      bool
+	Opacity    float64
 
 	FontSize   float64
 	FontWeight int
@@ -24,31 +25,92 @@ type Style struct {
 	WhiteSpace string // normal, pre, nowrap
 	LineHeight Length
 
-	Width, Height Length
-	Margin        [4]Length // top right bottom left
-	Padding       [4]Length
-	BorderWidth   [4]float64 // pixels
-	BorderColor   color.NRGBA
+	BoxSizing string // content-box or border-box
+	Position  string // static, relative, absolute, fixed
+	Top       Length
+	Right     Length
+	Bottom    Length
+	Left      Length
+
+	Width, Height       Length
+	MinWidth, MaxWidth  Length
+	MinHeight, MaxHeight Length
+	Margin              [4]Length // top right bottom left
+	Padding             [4]Length
+	BorderWidth         [4]float64 // pixels
+	BorderColor         color.NRGBA
+
+	FlexDirection  string // row, column, row-reverse, column-reverse
+	JustifyContent string // flex-start, center, flex-end, space-between, space-around
+	AlignItems     string // stretch, flex-start, center, flex-end
+	FlexGrow       float64
+	Gap            float64
+
+	Vars map[string]string
 }
 
 // Initial is the root style before the user-agent sheet (medium font, black).
 func Initial() *Style {
 	return &Style{
-		Display:    "block",
-		Color:      color.NRGBA{A: 255},
-		FontSize:   16,
-		FontWeight: 400,
-		FontStyle:  "normal",
-		FontFamily: "sans-serif",
-		TextAlign:  "left",
-		WhiteSpace: "normal",
-		LineHeight: Length{Unit: UnitAuto},
+		Display:        "block",
+		Color:          color.NRGBA{A: 255},
+		Opacity:        1,
+		FontSize:       16,
+		FontWeight:     400,
+		FontStyle:      "normal",
+		FontFamily:     "sans-serif",
+		TextAlign:      "left",
+		WhiteSpace:     "normal",
+		LineHeight:     Length{Unit: UnitAuto},
+		BoxSizing:      "content-box",
+		Position:       "static",
+		FlexDirection:  "row",
+		JustifyContent: "flex-start",
+		AlignItems:     "stretch",
 	}
 }
 
-// Apply computes a style for every element, parent before child.
-func Apply(doc *dom.Node, rules []Rule) map[*dom.Node]*Style {
+// RuleSet indexes CSS rules by the rightmost compound selector's ID, class,
+// or tag name (mirroring Blink's RuleSet) so style computation avoids scanning
+// unrelated rules on every element.
+type RuleSet struct {
+	byID      map[string][]Rule
+	byClass   map[string][]Rule
+	byTag     map[string][]Rule
+	universal []Rule
+}
+
+// NewRuleSet builds an indexed RuleSet from rules.
+func NewRuleSet(rules []Rule) *RuleSet {
+	rs := &RuleSet{
+		byID:    map[string][]Rule{},
+		byClass: map[string][]Rule{},
+		byTag:   map[string][]Rule{},
+	}
+	for _, r := range rules {
+		if len(r.Sel.Parts) == 0 {
+			rs.universal = append(rs.universal, r)
+			continue
+		}
+		key := r.Sel.Parts[len(r.Sel.Parts)-1]
+		switch {
+		case key.ID != "":
+			rs.byID[key.ID] = append(rs.byID[key.ID], r)
+		case len(key.Classes) > 0:
+			rs.byClass[key.Classes[0]] = append(rs.byClass[key.Classes[0]], r)
+		case key.Tag != "" && key.Tag != "*":
+			rs.byTag[key.Tag] = append(rs.byTag[key.Tag], r)
+		default:
+			rs.universal = append(rs.universal, r)
+		}
+	}
+	return rs
+}
+
+// Apply computes a style for every element in doc using the indexed RuleSet.
+func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {
 	out := map[*dom.Node]*Style{}
+	var cand []Rule
 	var walk func(*dom.Node, *Style)
 	walk = func(n *dom.Node, parent *Style) {
 		if parent == nil {
@@ -56,7 +118,41 @@ func Apply(doc *dom.Node, rules []Rule) map[*dom.Node]*Style {
 		}
 		next := parent
 		if n.Type == dom.TypeElement {
-			st := Compute(n, parent, rules)
+			cand = cand[:0]
+			cand = append(cand, rs.universal...)
+			if tagRules := rs.byTag[n.Tag]; len(tagRules) > 0 {
+				cand = append(cand, tagRules...)
+			}
+			if id := n.Get("id"); id != "" {
+				if idRules := rs.byID[id]; len(idRules) > 0 {
+					cand = append(cand, idRules...)
+				}
+			}
+			if clsAttr := n.Get("class"); clsAttr != "" && len(rs.byClass) > 0 {
+				classes := strings.Fields(clsAttr)
+				if len(classes) == 1 {
+					if cr := rs.byClass[classes[0]]; len(cr) > 0 {
+						cand = append(cand, cr...)
+					}
+				} else {
+					var seen map[string]bool
+					for _, c := range classes {
+						cr := rs.byClass[c]
+						if len(cr) == 0 {
+							continue
+						}
+						if seen == nil {
+							seen = map[string]bool{c: true}
+						} else if seen[c] {
+							continue
+						} else {
+							seen[c] = true
+						}
+						cand = append(cand, cr...)
+					}
+				}
+			}
+			st := Compute(n, parent, cand)
 			out[n] = st
 			next = st
 		}
@@ -66,6 +162,11 @@ func Apply(doc *dom.Node, rules []Rule) map[*dom.Node]*Style {
 	}
 	walk(doc, nil)
 	return out
+}
+
+// Apply computes a style for every element, parent before child.
+func Apply(doc *dom.Node, rules []Rule) map[*dom.Node]*Style {
+	return NewRuleSet(rules).Apply(doc)
 }
 
 type winner struct {
@@ -97,23 +198,38 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		parent = Initial()
 	}
 	st := &Style{
-		Display:    "inline",
-		Color:      parent.Color,
-		FontSize:   parent.FontSize,
-		FontWeight: parent.FontWeight,
-		FontStyle:  parent.FontStyle,
-		FontFamily: parent.FontFamily,
-		TextAlign:  parent.TextAlign,
-		WhiteSpace: parent.WhiteSpace,
-		LineHeight: parent.LineHeight,
-		Width:      Length{Unit: UnitAuto},
-		Height:     Length{Unit: UnitAuto},
+		Display:        "inline",
+		Color:          parent.Color,
+		Opacity:        1,
+		FontSize:       parent.FontSize,
+		FontWeight:     parent.FontWeight,
+		FontStyle:      parent.FontStyle,
+		FontFamily:     parent.FontFamily,
+		TextAlign:      parent.TextAlign,
+		WhiteSpace:     parent.WhiteSpace,
+		LineHeight:     parent.LineHeight,
+		BoxSizing:      "content-box",
+		Position:       "static",
+		Top:            Length{Unit: UnitAuto},
+		Right:          Length{Unit: UnitAuto},
+		Bottom:         Length{Unit: UnitAuto},
+		Left:           Length{Unit: UnitAuto},
+		Width:          Length{Unit: UnitAuto},
+		Height:         Length{Unit: UnitAuto},
+		MinWidth:       Length{Unit: UnitAuto},
+		MaxWidth:       Length{Unit: UnitAuto},
+		MinHeight:      Length{Unit: UnitAuto},
+		MaxHeight:      Length{Unit: UnitAuto},
+		FlexDirection:  "row",
+		JustifyContent: "flex-start",
+		AlignItems:     "stretch",
 		Margin: [4]Length{
 			{Unit: UnitPx}, {Unit: UnitPx}, {Unit: UnitPx}, {Unit: UnitPx},
 		},
 		Padding: [4]Length{
 			{Unit: UnitPx}, {Unit: UnitPx}, {Unit: UnitPx}, {Unit: UnitPx},
 		},
+		Vars: parent.Vars,
 	}
 	wins := map[string]winner{}
 	consider := func(prop, val string, important bool, origin Origin, spec [3]int, order int) {
@@ -148,33 +264,61 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		}
 	}
 
-	if w, ok := wins["font-size"]; ok {
-		st.FontSize = resolveFontSize(w.val, parent.FontSize)
+	// Inherit and override CSS custom properties (--*).
+	var ownVars map[string]string
+	for prop, w := range wins {
+		if strings.HasPrefix(prop, "--") {
+			if ownVars == nil {
+				ownVars = map[string]string{}
+				for k, v := range parent.Vars {
+					ownVars[k] = v
+				}
+			}
+			ownVars[prop] = strings.TrimSpace(w.val)
+		}
+	}
+	if ownVars != nil {
+		st.Vars = ownVars
+	}
+	valOf := func(prop string) (string, bool) {
+		w, ok := wins[prop]
+		if !ok {
+			return "", false
+		}
+		v := w.val
+		if strings.Contains(v, "var(") {
+			v = resolveVars(v, st.Vars, 0)
+		}
+		return v, true
+	}
+
+	if v, ok := valOf("font-size"); ok {
+		st.FontSize = resolveFontSize(v, parent.FontSize)
 		if st.FontSize < 0 {
 			st.FontSize = 0
 		}
 	}
-	if w, ok := wins["font-weight"]; ok {
-		st.FontWeight = resolveWeight(w.val, parent.FontWeight)
+	if v, ok := valOf("font-weight"); ok {
+		st.FontWeight = resolveWeight(v, parent.FontWeight)
 	}
-	if w, ok := wins["font-style"]; ok {
-		switch strings.ToLower(strings.TrimSpace(w.val)) {
+	if v, ok := valOf("font-style"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "italic", "oblique":
 			st.FontStyle = "italic"
 		default:
 			st.FontStyle = "normal"
 		}
 	}
-	if w, ok := wins["font-family"]; ok {
-		st.FontFamily = firstFamily(w.val)
+	if v, ok := valOf("font-family"); ok {
+		st.FontFamily = firstFamily(v)
 	}
-	if w, ok := wins["color"]; ok {
-		if c, current, ok := ParseColor(w.val); ok && !current {
+	if v, ok := valOf("color"); ok {
+		if c, current, ok := ParseColor(v); ok && !current {
 			st.Color = c
 		}
 	}
-	if w, ok := wins["background-color"]; ok {
-		if c, current, ok := ParseColor(w.val); ok {
+	if v, ok := valOf("background-color"); ok {
+		if c, current, ok := ParseColor(v); ok {
 			if current {
 				c = st.Color
 			}
@@ -182,16 +326,114 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.HasBG = c.A > 0
 		}
 	}
-	if w, ok := wins["display"]; ok {
-		switch strings.ToLower(strings.TrimSpace(w.val)) {
-		case "block", "inline", "inline-block", "none":
-			st.Display = strings.ToLower(strings.TrimSpace(w.val))
+	if v, ok := valOf("opacity"); ok {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+			if f < 0 {
+				f = 0
+			} else if f > 1 {
+				f = 1
+			}
+			st.Opacity = f
+		}
+	}
+	if v, ok := valOf("display"); ok {
+		switch d := strings.ToLower(strings.TrimSpace(v)); d {
+		case "block", "inline", "inline-block", "none", "flex", "inline-flex", "grid", "inline-grid", "table", "table-row", "table-cell", "list-item":
+			st.Display = d
+		case "-webkit-box", "-webkit-flex":
+			st.Display = "flex"
+		case "-webkit-inline-flex":
+			st.Display = "inline-flex"
 		default:
 			st.Display = "inline"
 		}
 	}
-	if w, ok := wins["text-align"]; ok {
-		switch strings.ToLower(strings.TrimSpace(w.val)) {
+	if v, ok := valOf("box-sizing"); ok {
+		if strings.EqualFold(strings.TrimSpace(v), "border-box") {
+			st.BoxSizing = "border-box"
+		}
+	}
+	if v, ok := valOf("position"); ok {
+		switch p := strings.ToLower(strings.TrimSpace(v)); p {
+		case "static", "relative", "absolute", "fixed", "sticky":
+			st.Position = p
+		}
+	}
+	if v, ok := valOf("top"); ok {
+		if l, ok := parseLen(v); ok {
+			st.Top = l
+		}
+	}
+	if v, ok := valOf("right"); ok {
+		if l, ok := parseLen(v); ok {
+			st.Right = l
+		}
+	}
+	if v, ok := valOf("bottom"); ok {
+		if l, ok := parseLen(v); ok {
+			st.Bottom = l
+		}
+	}
+	if v, ok := valOf("left"); ok {
+		if l, ok := parseLen(v); ok {
+			st.Left = l
+		}
+	}
+	if v, ok := valOf("flex-direction"); ok {
+		switch d := strings.ToLower(strings.TrimSpace(v)); d {
+		case "row", "column", "row-reverse", "column-reverse":
+			st.FlexDirection = d
+		}
+	}
+	if v, ok := valOf("justify-content"); ok {
+		switch d := strings.ToLower(strings.TrimSpace(v)); d {
+		case "flex-start", "start":
+			st.JustifyContent = "flex-start"
+		case "center":
+			st.JustifyContent = "center"
+		case "flex-end", "end":
+			st.JustifyContent = "flex-end"
+		case "space-between":
+			st.JustifyContent = "space-between"
+		case "space-around", "space-evenly":
+			st.JustifyContent = "space-around"
+		}
+	}
+	if v, ok := valOf("align-items"); ok {
+		switch d := strings.ToLower(strings.TrimSpace(v)); d {
+		case "stretch", "flex-start", "center", "flex-end":
+			st.AlignItems = d
+		case "start":
+			st.AlignItems = "flex-start"
+		case "end":
+			st.AlignItems = "flex-end"
+		}
+	}
+	if v, ok := valOf("flex-grow"); ok {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f >= 0 {
+			st.FlexGrow = f
+		}
+	}
+	if v, ok := valOf("flex"); ok {
+		fields := strings.Fields(v)
+		if len(fields) > 0 {
+			if f, err := strconv.ParseFloat(fields[0], 64); err == nil && f >= 0 {
+				st.FlexGrow = f
+			}
+		}
+	}
+	if v, ok := valOf("gap"); ok {
+		fields := strings.Fields(v)
+		if len(fields) > 0 {
+			if l, ok := parseLen(fields[0]); ok {
+				if px, ok := Resolve(l, st.FontSize, 0); ok && px >= 0 {
+					st.Gap = px
+				}
+			}
+		}
+	}
+	if v, ok := valOf("text-align"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "right", "end":
 			st.TextAlign = "right"
 		case "center":
@@ -200,10 +442,9 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.TextAlign = "left"
 		}
 	}
-	if w, ok := wins["white-space"]; ok {
-		switch strings.ToLower(strings.TrimSpace(w.val)) {
+	if v, ok := valOf("white-space"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "pre", "pre-wrap":
-			// pre-wrap is preserved but not wrapped yet (same as pre).
 			st.WhiteSpace = "pre"
 		case "nowrap":
 			st.WhiteSpace = "nowrap"
@@ -211,45 +452,116 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.WhiteSpace = "normal"
 		}
 	}
-	if w, ok := wins["line-height"]; ok {
-		st.LineHeight = parseLineHeight(w.val, st.FontSize)
+	if v, ok := valOf("line-height"); ok {
+		st.LineHeight = parseLineHeight(v, st.FontSize)
 	}
-	if w, ok := wins["width"]; ok {
-		if l, ok := parseLen(w.val); ok {
+	if v, ok := valOf("width"); ok {
+		if l, ok := parseLen(v); ok {
 			st.Width = l
 		}
 	}
-	if w, ok := wins["height"]; ok {
-		if l, ok := parseLen(w.val); ok {
+	if v, ok := valOf("height"); ok {
+		if l, ok := parseLen(v); ok {
 			st.Height = l
 		}
 	}
+	if v, ok := valOf("min-width"); ok {
+		if l, ok := parseLen(v); ok {
+			st.MinWidth = l
+		}
+	}
+	if v, ok := valOf("max-width"); ok {
+		if l, ok := parseLen(v); ok {
+			st.MaxWidth = l
+		}
+	}
+	if v, ok := valOf("min-height"); ok {
+		if l, ok := parseLen(v); ok {
+			st.MinHeight = l
+		}
+	}
+	if v, ok := valOf("max-height"); ok {
+		if l, ok := parseLen(v); ok {
+			st.MaxHeight = l
+		}
+	}
 	for i, name := range [4]string{"margin-top", "margin-right", "margin-bottom", "margin-left"} {
-		if w, ok := wins[name]; ok {
-			if l, ok := parseLen(w.val); ok {
+		if v, ok := valOf(name); ok {
+			if l, ok := parseLen(v); ok {
 				st.Margin[i] = l
 			}
 		}
 	}
 	for i, name := range [4]string{"padding-top", "padding-right", "padding-bottom", "padding-left"} {
-		if w, ok := wins[name]; ok {
-			if l, ok := parseLen(w.val); ok {
+		if v, ok := valOf(name); ok {
+			if l, ok := parseLen(v); ok {
 				st.Padding[i] = l
 			}
 		}
 	}
 	for i, name := range [4]string{"border-top-width", "border-right-width", "border-bottom-width", "border-left-width"} {
-		if w, ok := wins[name]; ok {
-			st.BorderWidth[i] = parseBorderWidth(w.val, st.FontSize)
+		if v, ok := valOf(name); ok {
+			st.BorderWidth[i] = parseBorderWidth(v, st.FontSize)
 		}
 	}
 	st.BorderColor = st.Color
-	if w, ok := wins["border-color"]; ok {
-		if c, current, ok := ParseColor(w.val); ok && !current {
+	if v, ok := valOf("border-color"); ok {
+		if c, current, ok := ParseColor(v); ok && !current {
 			st.BorderColor = c
 		}
 	}
 	return st
+}
+
+// resolveVars expands CSS var(--name[, fallback]) expressions up to depth 8.
+func resolveVars(s string, vars map[string]string, depth int) string {
+	if depth > 8 || !strings.Contains(s, "var(") {
+		return s
+	}
+	var out strings.Builder
+	i := 0
+	for i < len(s) {
+		idx := strings.Index(s[i:], "var(")
+		if idx < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		out.WriteString(s[i : i+idx])
+		start := i + idx + 4
+		// Find matching ')' accounting for nested parens.
+		pDepth := 1
+		end := start
+		for end < len(s) && pDepth > 0 {
+			if s[end] == '(' {
+				pDepth++
+			} else if s[end] == ')' {
+				pDepth--
+				if pDepth == 0 {
+					break
+				}
+			}
+			end++
+		}
+		if pDepth != 0 {
+			out.WriteString(s[i+idx:])
+			break
+		}
+		inner := s[start:end]
+		name := inner
+		fallback := ""
+		if comma := strings.IndexByte(inner, ','); comma >= 0 {
+			name = inner[:comma]
+			fallback = strings.TrimSpace(inner[comma+1:])
+		}
+		name = strings.TrimSpace(name)
+		if val, ok := vars[name]; ok && val != "" {
+			out.WriteString(resolveVars(val, vars, depth+1))
+		} else if fallback != "" {
+			out.WriteString(resolveVars(fallback, vars, depth+1))
+		}
+		i = end + 1
+	}
+	return out.String()
 }
 
 func resolveFontSize(s string, parent float64) float64 {

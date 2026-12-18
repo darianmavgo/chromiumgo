@@ -28,16 +28,17 @@ type Host interface {
 // DOM binds a document to a runtime. Nodes cross into JavaScript as integer
 // ids; the prelude keeps one wrapper object per id.
 type DOM struct {
-	r     *Runtime
-	host  Host
-	doc   *dom.Node
-	nodes []*dom.Node // id → node; id 0 is null
-	ids   map[*dom.Node]int
+	r        *Runtime
+	host     Host
+	doc      *dom.Node
+	nodes    []*dom.Node // id → node; id 0 is null
+	ids      map[*dom.Node]int
+	selCache map[string][]css.Selector
 }
 
 // BindDOM exposes doc to scripts as the global document.
 func BindDOM(r *Runtime, doc *dom.Node, host Host) *DOM {
-	d := &DOM{r: r, host: host, doc: doc, nodes: []*dom.Node{nil}, ids: map[*dom.Node]int{}}
+	d := &DOM{r: r, host: host, doc: doc, nodes: []*dom.Node{nil}, ids: map[*dom.Node]int{}, selCache: map[string][]css.Selector{}}
 	r.Register("__dom", d.call)
 	return d
 }
@@ -257,9 +258,17 @@ func (d *DOM) call(a []any) (res any, err error) {
 	case "compare":
 		return compareDocumentPosition(n, node(1)), nil
 	case "matches", "closest", "qs", "qsa":
-		sels, err := css.ParseSelectors(toStr(arg(1)))
-		if err != nil {
-			return nil, domError("SyntaxError", fmt.Sprintf("'%s' is not a valid selector", toStr(arg(1))))
+		selStr := toStr(arg(1))
+		sels, ok := d.selCache[selStr]
+		if !ok {
+			var err error
+			sels, err = css.ParseSelectors(selStr)
+			if err != nil {
+				return nil, domError("SyntaxError", fmt.Sprintf("'%s' is not a valid selector", selStr))
+			}
+			if len(d.selCache) < 512 {
+				d.selCache[selStr] = sels
+			}
 		}
 		switch op {
 		case "matches":

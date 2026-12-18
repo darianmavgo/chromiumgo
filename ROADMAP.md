@@ -52,6 +52,22 @@ The state lives in `browser`, which has no display code and is tested headless (
 
 Not yet: tabs, text selection, the clipboard (paste works through `Browser.Paste`, but nothing calls it), a pointer cursor over links, find in page, a Wayland-native or godeep window. Pages still lay out as they did in M6, so most real sites look wrong until flex, positioning and the rest of CSS arrive.
 
-## M10 JavaScript & DOM APIs, events, conformance — not started
+## M10 JavaScript & DOM APIs, events, conformance — in progress
 
-No JavaScript execution, no DOM events, no WPT (or Acid2) harness. The engine is [modernc.org/quickjs](https://pkg.go.dev/modernc.org/quickjs) (pure Go, ES2023), chosen by `tools/jsbench` against goja and QuickJS-on-wazero using Google Meet's real bundle. GoFar's engine README describes a CSS 2.1 reftest plan against web-platform-tests, but that engine cannot paint yet and has not run the suite. A conformance subset belongs here after the layout subset is wide enough to make failures meaningful.
+`v8/js` ([modernc.org/quickjs](https://pkg.go.dev/modernc.org/quickjs), pure Go, ES2023) is now wired into `content.Page` with DOM/Event/BOM preludes (`00_base.js`, `10_events.js`, `20_dom.js`, `30_bom.js`), Canvas 2D, and a `wazero`-backed `WebAssembly` JS API (`v8/js/wasm.go`). `blink/css` and `blink/layout` now include Blink-style `RuleSet` indexing, CSS custom properties (`var()`), `display: flex`, `box-sizing: border-box`, `position`, and `opacity`. Still open inside M10: vendoring and running the web-platform-tests conformance harness.
+
+## Google Meet Milestones (GM1–GM10)
+
+Specific milestones for running a live Google Meet call inside ChromiumGo are tracked in [docs/MEET_MILESTONES.md](docs/MEET_MILESTONES.md) and probed live with `go run ./cmd/meetprobe`:
+
+- **GM1** (JS runtime + DOM/BOM wired into `content.Page`): **done**
+- **GM2** (Google Meet bootstrap past `Error("Ea")`; 31–43 live scripts executed, 0 JS errors): **done**
+- **GM3** (Modern CSS: `var()`, `flex`, `border-box`, `position`, `opacity`): **done**
+- **GM6 (foundation)** (JS `WebAssembly` bridge via `wazero`): **in progress**
+- **GM4, GM5, GM6 (full), GM7–GM10**: interactive forms/events, cookies/POST/WebSocket, audio Wasm imports/memory, media capture, `pion/webrtc`, `<video>`/`<audio>` playback, and E2E Meet call.
+
+## Benchmarks & Experiments
+
+- **Chrome Performance Feedback Loop:** [docs/benchmarks-progress.md](docs/benchmarks-progress.md) (`go run ./cmd/chromiumgo-bench --record`) — benchmarks mapped to Speedometer 3.1, JetStream 3.0, MotionMark 1.3, Dromaeo, and Blink `perf_tests`, run side-by-side against local Google Chrome with JSONL history and regression detection.
+- **Experiment — 100-Node HTML Cursor Pagination:** [docs/experiment-html-pagination.md](docs/experiment-html-pagination.md) (`go run ./experiments/paginate/cmd/run`) — database-style `(ByteOffset, OpenTagStack)` cursor streaming only the first 100 nodes per page.
+- **Experiment — Depth-5 & Attribute-5 Cap on Popular Sites:** [docs/experiment-depth-attr-cap5.md](docs/experiment-depth-attr-cap5.md) (`go run ./experiments/depthcap/cmd/run`) — empirical breakage study across live websites.

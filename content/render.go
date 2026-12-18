@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/dom"
@@ -21,16 +22,22 @@ import (
 	"github.com/darianmavgo/chromiumgo/blink/paint"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/skia"
+	"github.com/darianmavgo/chromiumgo/v8/js"
 	"github.com/darianmavgo/chromiumgo/v8/wasm"
 )
 
 // DefaultViewport is the layout width when none is configured.
 const DefaultViewport = 800
 
-// Options controls one render.
+// Options controls one render or page load.
 type Options struct {
-	ViewportWidth float64
-	Fetcher       *fetch.Fetcher
+	ViewportWidth       float64
+	ViewportHeight      float64
+	Fetcher             *fetch.Fetcher
+	NoJS                bool          // disable JavaScript execution
+	Settle              time.Duration // virtual clock settle duration after load
+	SkipExternalScripts bool          // run inline scripts without fetching external src
+	WallClock           bool          // use real wall clock for performance.now() instead of virtual clock
 }
 
 // Result is a rasterized page.
@@ -41,25 +48,49 @@ type Result struct {
 }
 
 // Page is a loaded document: its DOM, the computed styles of every element,
-// and the decoded images and canvases. Layout runs per viewport width.
+// decoded images/canvases, and optional live JavaScript runtime.
 type Page struct {
-	URL      string // after redirects
-	Doc      *dom.Node
-	Base     *url.URL
-	Styles   map[*dom.Node]*css.Style
-	Replaced map[*dom.Node]image.Image
-	Title    string
-	Warnings []string
-	fonts    *skia.Fonts
+	URL        string // after redirects
+	Doc        *dom.Node
+	Base       *url.URL
+	Styles     map[*dom.Node]*css.Style
+	Replaced   map[*dom.Node]image.Image
+	Title      string
+	Warnings   []string
+	Runtime    *js.Runtime
+	JSDOM      *js.DOM
+	Console    []ConsoleEntry
+	JSErrors   []error
+	ScriptsRun int
+
+	fonts               *skia.Fonts
+	sheets              []string
+	ruleSet             *css.RuleSet
+	sheetsDirty         bool
+	fetcher             *fetch.Fetcher
+	ctx                 context.Context
+	cookies             map[string]string
+	localStorage        map[string]string
+	stylesDirty         bool
+	boxDirty            bool
+	lastBox             *layout.Box
+	lastWidth           float64
+	viewportW           float64
+	viewportH           float64
+	scrollX             float64
+	scrollY             float64
+	skipExternalScripts bool
+	wallClock           bool
 }
 
 // Render loads raw (an http(s) URL, a file URL, or a filesystem path) and
 // returns a PNG-ready image.
 func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
-	p, err := Load(ctx, raw, opt.Fetcher)
+	p, err := LoadWithOptions(ctx, raw, opt)
 	if err != nil {
 		return nil, err
 	}
+	defer p.Close()
 	width := opt.ViewportWidth
 	if width <= 0 {
 		width = DefaultViewport
@@ -69,16 +100,25 @@ func Render(ctx context.Context, raw string, opt Options) (*Result, error) {
 
 // Layout lays the page out at the given viewport width.
 func (p *Page) Layout(width float64) *layout.Box {
+	if p.stylesDirty || p.Styles == nil {
+		p.RefreshStyles()
+	}
 	return layout.Layout(p.Doc, p.Styles, p.Replaced, p.fonts, width)
 }
 
 // Load fetches raw and everything the page needs to be laid out: style
-// sheets, images, and WebAssembly canvases. f may be nil.
+// sheets, images, scripts, and WebAssembly canvases. f may be nil.
 func Load(ctx context.Context, raw string, f *fetch.Fetcher) (*Page, error) {
+	return LoadWithOptions(ctx, raw, Options{Fetcher: f})
+}
+
+// LoadWithOptions fetches raw and loads it with opt.
+func LoadWithOptions(ctx context.Context, raw string, opt Options) (*Page, error) {
 	abs, err := NormalizeURL(raw)
 	if err != nil {
 		return nil, err
 	}
+	f := opt.Fetcher
 	if f == nil {
 		f = fetch.New()
 	}
@@ -90,13 +130,20 @@ func Load(ctx context.Context, raw string, f *fetch.Fetcher) (*Page, error) {
 	if res.URL != "" {
 		abs = res.URL
 	}
-	return LoadHTML(ctx, abs, string(res.Body), f)
+	opt.Fetcher = f
+	return LoadHTMLWithOptions(ctx, abs, string(res.Body), opt)
 }
 
 // LoadHTML builds a Page from markup already in hand, as if it had been
 // fetched from pageURL (which resolves its links and subresources).
 func LoadHTML(ctx context.Context, pageURL, markup string, f *fetch.Fetcher) (*Page, error) {
+	return LoadHTMLWithOptions(ctx, pageURL, markup, Options{Fetcher: f})
+}
+
+// LoadHTMLWithOptions builds a Page from markup with opt.
+func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Options) (*Page, error) {
 	abs := pageURL
+	f := opt.Fetcher
 	if f == nil {
 		f = fetch.New()
 	}
@@ -104,7 +151,12 @@ func LoadHTML(ctx context.Context, pageURL, markup string, f *fetch.Fetcher) (*P
 	if err != nil {
 		return nil, err
 	}
-	doc, err := dom.ParseString(markup)
+	var doc *dom.Node
+	if opt.NoJS {
+		doc, err = dom.ParseNoScript(markup)
+	} else {
+		doc, err = dom.ParseString(markup)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("content: parse: %w", err)
 	}
@@ -117,7 +169,27 @@ func LoadHTML(ctx context.Context, pageURL, markup string, f *fetch.Fetcher) (*P
 		}
 	}
 
-	out := &Page{URL: abs, Doc: doc, Base: base, Replaced: map[*dom.Node]image.Image{}, fonts: skia.NewFonts()}
+	vw := opt.ViewportWidth
+	if vw <= 0 {
+		vw = DefaultViewport
+	}
+	vh := opt.ViewportHeight
+	if vh <= 0 {
+		vh = 600
+	}
+	out := &Page{
+		URL:                 abs,
+		Doc:                 doc,
+		Base:                base,
+		Replaced:            map[*dom.Node]image.Image{},
+		fonts:               skia.NewFonts(),
+		fetcher:             f,
+		ctx:                 ctx,
+		viewportW:           vw,
+		viewportH:           vh,
+		skipExternalScripts: opt.SkipExternalScripts,
+		wallClock:           opt.WallClock,
+	}
 	if t := doc.First("title"); t != nil {
 		out.Title = strings.Join(strings.Fields(t.TextContent()), " ")
 	}
@@ -176,12 +248,17 @@ func LoadHTML(ctx context.Context, pageURL, markup string, f *fetch.Fetcher) (*P
 		return nil, wasmErr
 	}
 
-	order := 0
-	rules := css.Parse(css.UserAgent, css.OriginUA, &order)
-	for _, sheet := range sheets {
-		rules = append(rules, css.Parse(sheet, css.OriginAuthor, &order)...)
+	out.sheets = sheets
+	out.RefreshStyles()
+
+	if !opt.NoJS && hasExecutableScripts(doc) {
+		if err := out.runDocumentScripts(ctx, opt.Settle); err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("js: %v", err))
+		}
+		if t := doc.First("title"); t != nil {
+			out.Title = strings.Join(strings.Fields(t.TextContent()), " ")
+		}
 	}
-	out.Styles = css.Apply(doc, rules)
 	return out, nil
 }
 

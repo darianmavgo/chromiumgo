@@ -119,6 +119,12 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 	var contentW float64
 	if st.Width.Unit != css.UnitAuto {
 		if w, ok := css.Resolve(st.Width, font, cbW); ok {
+			if st.BoxSizing == "border-box" {
+				w -= pad[1] + pad[3] + bw[1] + bw[3]
+				if w < 0 {
+					w = 0
+				}
+			}
 			contentW = w
 			widthSet = true
 		}
@@ -127,6 +133,12 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 	var specH float64
 	if st.Height.Unit != css.UnitAuto {
 		if h, ok := css.Resolve(st.Height, font, cbH); ok {
+			if st.BoxSizing == "border-box" {
+				h -= pad[0] + pad[2] + bw[0] + bw[2]
+				if h < 0 {
+					h = 0
+				}
+			}
 			specH = h
 			heightSet = true
 		}
@@ -149,7 +161,31 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 		if contentW < 0 {
 			contentW = 0
 		}
-	} else {
+	}
+	// Apply min-width / max-width constraints.
+	if st.MaxWidth.Unit != css.UnitAuto {
+		if mw, ok := css.Resolve(st.MaxWidth, font, cbW); ok {
+			if st.BoxSizing == "border-box" {
+				mw -= pad[1] + pad[3] + bw[1] + bw[3]
+			}
+			if mw >= 0 && contentW > mw {
+				contentW = mw
+				widthSet = true
+			}
+		}
+	}
+	if st.MinWidth.Unit != css.UnitAuto {
+		if mw, ok := css.Resolve(st.MinWidth, font, cbW); ok {
+			if st.BoxSizing == "border-box" {
+				mw -= pad[1] + pad[3] + bw[1] + bw[3]
+			}
+			if mw > contentW {
+				contentW = mw
+				widthSet = true
+			}
+		}
+	}
+	if widthSet {
 		leftover := cbW - contentW - pad[3] - pad[1] - bw[3] - bw[1]
 		if !mlAuto {
 			leftover -= ml
@@ -185,49 +221,363 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 	contentX := b.X + bw[3] + pad[3]
 	contentY := b.Y + bw[0] + pad[0]
 	var contentH float64
-	segs := e.partition(n)
-	if len(segs) == 1 && segs[0].block == nil {
-		b.Lines = e.wrapLines(segs[0].inlines, st, contentX, contentY, contentW)
-		for _, ln := range b.Lines {
-			if bottom := ln.Y + ln.H - contentY; bottom > contentH {
-				contentH = bottom
-			}
-		}
+
+	if st.Display == "flex" || st.Display == "inline-flex" {
+		contentH = e.layoutFlex(b, n, st, contentX, contentY, contentW, specH, heightSet)
 	} else {
-		cy := contentY
-		for _, seg := range segs {
-			if seg.block != nil {
-				child := e.layoutBlock(seg.block, contentX, cy, contentW, -1)
-				if child == nil {
+		segs := e.partition(n)
+		if len(segs) == 1 && segs[0].block == nil {
+			b.Lines = e.wrapLines(segs[0].inlines, st, contentX, contentY, contentW)
+			for _, ln := range b.Lines {
+				if bottom := ln.Y + ln.H - contentY; bottom > contentH {
+					contentH = bottom
+				}
+			}
+		} else {
+			cy := contentY
+			for _, seg := range segs {
+				if seg.block != nil {
+					cst := e.style(seg.block)
+					if cst.Position == "absolute" || cst.Position == "fixed" {
+						child := e.layoutPositioned(seg.block, contentX, contentY, contentW, specH)
+						if child != nil {
+							b.Children = append(b.Children, child)
+						}
+						continue
+					}
+					child := e.layoutBlock(seg.block, contentX, cy, contentW, -1)
+					if child == nil {
+						continue
+					}
+					b.Children = append(b.Children, child)
+					cy += child.Margin[0] + child.H + child.Margin[2]
 					continue
 				}
-				b.Children = append(b.Children, child)
-				cy += child.Margin[0] + child.H + child.Margin[2]
-				continue
-			}
-			lines := e.wrapLines(seg.inlines, st, contentX, cy, contentW)
-			if len(lines) == 0 {
-				continue
-			}
-			var h float64
-			for _, ln := range lines {
-				if bottom := ln.Y + ln.H - cy; bottom > h {
-					h = bottom
+				lines := e.wrapLines(seg.inlines, st, contentX, cy, contentW)
+				if len(lines) == 0 {
+					continue
 				}
+				var h float64
+				for _, ln := range lines {
+					if bottom := ln.Y + ln.H - cy; bottom > h {
+						h = bottom
+					}
+				}
+				anon := &Box{Style: st, X: contentX, Y: cy, W: contentW, H: h, ContentW: contentW, ContentH: h, Lines: lines}
+				b.Children = append(b.Children, anon)
+				cy += h
 			}
-			anon := &Box{Style: st, X: contentX, Y: cy, W: contentW, H: h, ContentW: contentW, ContentH: h, Lines: lines}
-			b.Children = append(b.Children, anon)
-			cy += h
+			contentH = cy - contentY
 		}
-		contentH = cy - contentY
+	}
+
+	if st.MinHeight.Unit != css.UnitAuto {
+		if mh, ok := css.Resolve(st.MinHeight, font, cbH); ok {
+			if st.BoxSizing == "border-box" {
+				mh -= pad[0] + pad[2] + bw[0] + bw[2]
+			}
+			if mh > contentH {
+				contentH = mh
+			}
+		}
 	}
 	if heightSet && specH > contentH {
 		contentH = specH
 	}
+	if st.MaxHeight.Unit != css.UnitAuto {
+		if mh, ok := css.Resolve(st.MaxHeight, font, cbH); ok && mh >= 0 {
+			if st.BoxSizing == "border-box" {
+				mh -= pad[0] + pad[2] + bw[0] + bw[2]
+			}
+			if mh >= 0 && contentH > mh {
+				contentH = mh
+			}
+		}
+	}
 	b.ContentH = contentH
 	b.W = contentW + pad[1] + pad[3] + bw[1] + bw[3]
 	b.H = contentH + pad[0] + pad[2] + bw[0] + bw[2]
+
+	if st.Position == "relative" {
+		dx, dy := 0.0, 0.0
+		if st.Left.Unit != css.UnitAuto {
+			if v, ok := css.Resolve(st.Left, font, cbW); ok {
+				dx = v
+			}
+		} else if st.Right.Unit != css.UnitAuto {
+			if v, ok := css.Resolve(st.Right, font, cbW); ok {
+				dx = -v
+			}
+		}
+		if st.Top.Unit != css.UnitAuto {
+			if v, ok := css.Resolve(st.Top, font, cbH); ok {
+				dy = v
+			}
+		} else if st.Bottom.Unit != css.UnitAuto {
+			if v, ok := css.Resolve(st.Bottom, font, cbH); ok {
+				dy = -v
+			}
+		}
+		if dx != 0 || dy != 0 {
+			shiftBox(b, dx, dy)
+		}
+	}
 	return b
+}
+
+func (e *engine) layoutPositioned(n *dom.Node, cbX, cbY, cbW, cbH float64) *Box {
+	st := e.style(n)
+	if st.Display == "none" {
+		return nil
+	}
+	baseX, baseY := cbX, cbY
+	if st.Position == "fixed" {
+		baseX, baseY = 0, 0
+	}
+	px, py := baseX, baseY
+	if st.Left.Unit != css.UnitAuto {
+		if v, ok := css.Resolve(st.Left, st.FontSize, cbW); ok {
+			px = baseX + v
+		}
+	}
+	if st.Top.Unit != css.UnitAuto {
+		if v, ok := css.Resolve(st.Top, st.FontSize, cbH); ok {
+			py = baseY + v
+		}
+	}
+	child := e.layoutBlock(n, px, py, cbW, cbH)
+	if child == nil {
+		return nil
+	}
+	if st.Left.Unit == css.UnitAuto && st.Right.Unit != css.UnitAuto {
+		if v, ok := css.Resolve(st.Right, st.FontSize, cbW); ok {
+			targetX := baseX + cbW - v - child.W
+			shiftBox(child, targetX-child.X, 0)
+		}
+	}
+	return child
+}
+
+func (e *engine) layoutFlex(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW, specH float64, heightSet bool) float64 {
+	var items []*dom.Node
+	for _, c := range n.Children {
+		if c.Type == dom.TypeElement {
+			cst := e.style(c)
+			if cst.Display == "none" {
+				continue
+			}
+			if cst.Position == "absolute" || cst.Position == "fixed" {
+				if pos := e.layoutPositioned(c, contentX, contentY, contentW, specH); pos != nil {
+					b.Children = append(b.Children, pos)
+				}
+				continue
+			}
+			items = append(items, c)
+		} else if c.Type == dom.TypeText && strings.TrimSpace(c.Text) != "" {
+			items = append(items, c)
+		}
+	}
+	if len(items) == 0 {
+		return 0
+	}
+	gap := st.Gap
+	isCol := st.FlexDirection == "column" || st.FlexDirection == "column-reverse"
+	if st.FlexDirection == "row-reverse" || st.FlexDirection == "column-reverse" {
+		for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+			items[i], items[j] = items[j], items[i]
+		}
+	}
+
+	if isCol {
+		cy := contentY
+		var boxes []*Box
+		for idx, it := range items {
+			var child *Box
+			if it.Type == dom.TypeElement {
+				child = e.layoutBlock(it, contentX, cy, contentW, -1)
+			} else {
+				lines := e.wrapLines([]*dom.Node{it}, st, contentX, cy, contentW)
+				if len(lines) > 0 {
+					h := lines[len(lines)-1].Y + lines[len(lines)-1].H - cy
+					child = &Box{Style: st, X: contentX, Y: cy, W: contentW, H: h, ContentW: contentW, ContentH: h, Lines: lines}
+				}
+			}
+			if child == nil {
+				continue
+			}
+			switch st.AlignItems {
+			case "center":
+				if child.W < contentW {
+					shiftBox(child, (contentW-child.W)/2, 0)
+				}
+			case "flex-end":
+				if child.W < contentW {
+					shiftBox(child, contentW-child.W, 0)
+				}
+			}
+			boxes = append(boxes, child)
+			b.Children = append(b.Children, child)
+			cy += child.Margin[0] + child.H + child.Margin[2]
+			if idx+1 < len(items) {
+				cy += gap
+			}
+		}
+		usedH := cy - contentY
+		if heightSet && specH > usedH && len(boxes) > 0 {
+			extra := specH - usedH
+			switch st.JustifyContent {
+			case "center":
+				for _, ch := range boxes {
+					shiftBox(ch, 0, extra/2)
+				}
+			case "flex-end":
+				for _, ch := range boxes {
+					shiftBox(ch, 0, extra)
+				}
+			case "space-between":
+				if len(boxes) > 1 {
+					step := extra / float64(len(boxes)-1)
+					for i, ch := range boxes {
+						shiftBox(ch, 0, step*float64(i))
+					}
+				}
+			}
+		}
+		return usedH
+	}
+
+	// Row flexbox layout: compute base widths, distribute flex-grow, align cross-axis.
+	totalGap := gap * float64(max(len(items)-1, 0))
+	availW := contentW - totalGap
+	if availW < 0 {
+		availW = 0
+	}
+	baseW := make([]float64, len(items))
+	grows := make([]float64, len(items))
+	totalFixed := 0.0
+	totalGrow := 0.0
+	autoCount := 0
+	for i, it := range items {
+		if it.Type == dom.TypeElement {
+			cst := e.style(it)
+			grows[i] = cst.FlexGrow
+			totalGrow += cst.FlexGrow
+			if cst.Width.Unit != css.UnitAuto {
+				if w, ok := css.Resolve(cst.Width, cst.FontSize, contentW); ok {
+					baseW[i] = w
+					totalFixed += w
+					continue
+				}
+			}
+		}
+		autoCount++
+	}
+	remaining := availW - totalFixed
+	if remaining < 0 {
+		remaining = 0
+	}
+	for i := range items {
+		if baseW[i] > 0 && grows[i] == 0 {
+			continue
+		}
+		if totalGrow > 0 && grows[i] > 0 {
+			baseW[i] += remaining * (grows[i] / totalGrow)
+		} else if totalGrow == 0 && autoCount > 0 {
+			baseW[i] = remaining / float64(autoCount)
+		}
+		if baseW[i] < 1 {
+			baseW[i] = 1
+		}
+	}
+
+	cx := contentX
+	maxH := 0.0
+	var boxes []*Box
+	for i, it := range items {
+		var child *Box
+		if it.Type == dom.TypeElement {
+			child = e.layoutBlock(it, cx, contentY, baseW[i], -1)
+		} else {
+			lines := e.wrapLines([]*dom.Node{it}, st, cx, contentY, baseW[i])
+			if len(lines) > 0 {
+				h := lines[len(lines)-1].Y + lines[len(lines)-1].H - contentY
+				child = &Box{Style: st, X: cx, Y: contentY, W: baseW[i], H: h, ContentW: baseW[i], ContentH: h, Lines: lines}
+			}
+		}
+		if child == nil {
+			continue
+		}
+		boxes = append(boxes, child)
+		b.Children = append(b.Children, child)
+		if chH := child.Margin[0] + child.H + child.Margin[2]; chH > maxH {
+			maxH = chH
+		}
+		cx += child.Margin[3] + child.W + child.Margin[1]
+		if i+1 < len(items) {
+			cx += gap
+		}
+	}
+	usedW := cx - contentX
+	extraW := contentW - usedW
+	if extraW > 0 && len(boxes) > 0 {
+		switch st.JustifyContent {
+		case "center":
+			for _, ch := range boxes {
+				shiftBox(ch, extraW/2, 0)
+			}
+		case "flex-end":
+			for _, ch := range boxes {
+				shiftBox(ch, extraW, 0)
+			}
+		case "space-between":
+			if len(boxes) > 1 {
+				step := extraW / float64(len(boxes)-1)
+				for i, ch := range boxes {
+					shiftBox(ch, step*float64(i), 0)
+				}
+			}
+		case "space-around":
+			step := extraW / float64(len(boxes))
+			for i, ch := range boxes {
+				shiftBox(ch, step*(float64(i)+0.5), 0)
+			}
+		}
+	}
+	crossH := maxH
+	if heightSet && specH > crossH {
+		crossH = specH
+	}
+	for _, ch := range boxes {
+		switch st.AlignItems {
+		case "center":
+			if ch.H < crossH {
+				shiftBox(ch, 0, (crossH-ch.H)/2)
+			}
+		case "flex-end":
+			if ch.H < crossH {
+				shiftBox(ch, 0, crossH-ch.H)
+			}
+		}
+	}
+	return maxH
+}
+
+func shiftBox(b *Box, dx, dy float64) {
+	if b == nil || (dx == 0 && dy == 0) {
+		return
+	}
+	b.X += dx
+	b.Y += dy
+	for i := range b.Lines {
+		b.Lines[i].Y += dy
+		b.Lines[i].Baseline += dy
+		for j := range b.Lines[i].Runs {
+			b.Lines[i].Runs[j].X += dx
+		}
+	}
+	for _, c := range b.Children {
+		shiftBox(c, dx, dy)
+	}
 }
 
 func (e *engine) replacedElem(n *dom.Node) (image.Image, bool) {
@@ -350,7 +700,14 @@ func (e *engine) partition(n *dom.Node) []segment {
 }
 
 func (e *engine) isBlock(n *dom.Node) bool {
-	return n != nil && n.Type == dom.TypeElement && e.style(n).Display == "block"
+	if n == nil || n.Type != dom.TypeElement {
+		return false
+	}
+	switch e.style(n).Display {
+	case "block", "flex", "grid", "table", "table-row", "list-item":
+		return true
+	}
+	return false
 }
 
 func resolveSides(sides [4]css.Length, font, cbW float64) [4]float64 {

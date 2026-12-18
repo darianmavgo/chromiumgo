@@ -57,7 +57,9 @@ func runRender(args []string) int {
 	out := fs.String("o", "", "output PNG path")
 	width := fs.Float64("width", 0, "layout width in CSS pixels (0: profile or 800)")
 	profile := fs.String("profile", "", "profile directory")
-	flags, pos := splitFlags(args, []string{"o", "width", "profile"})
+	noJS := fs.Bool("no-js", false, "disable JavaScript execution")
+	settle := fs.Duration("settle", 0, "virtual clock settle time for page scripts (e.g. 200ms)")
+	flags, pos := splitFlags(args, []string{"o", "width", "profile", "settle"}, []string{"no-js"})
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
@@ -83,7 +85,12 @@ func runRender(args []string) int {
 		}
 	}
 	f := prof.Fetcher
-	res, err := content.Render(ctx, pos[0], content.Options{ViewportWidth: vw, Fetcher: f})
+	res, err := content.Render(ctx, pos[0], content.Options{
+		ViewportWidth: vw,
+		Fetcher:       f,
+		NoJS:          *noJS,
+		Settle:        *settle,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "chromiumgo: %v\n", err)
 		return 1
@@ -109,7 +116,7 @@ func runConfig(args []string) int {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	profile := fs.String("profile", "", "profile directory")
-	flags, pos := splitFlags(rest, []string{"profile"})
+	flags, pos := splitFlags(rest, []string{"profile"}, nil)
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
@@ -155,10 +162,14 @@ func runConfig(args []string) int {
 
 // splitFlags pulls known flags (and their values) out of args so they may
 // appear before or after positional arguments.
-func splitFlags(args, names []string) (flags, pos []string) {
-	known := map[string]bool{}
-	for _, n := range names {
-		known[n] = true
+func splitFlags(args, valueNames, boolNames []string) (flags, pos []string) {
+	valKnown := map[string]bool{}
+	for _, n := range valueNames {
+		valKnown[n] = true
+	}
+	boolKnown := map[string]bool{}
+	for _, n := range boolNames {
+		boolKnown[n] = true
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -170,7 +181,11 @@ func splitFlags(args, names []string) (flags, pos []string) {
 		if cut, _, ok := strings.Cut(name, "="); ok {
 			name = cut
 		}
-		if strings.HasPrefix(a, "-") && known[name] {
+		if strings.HasPrefix(a, "-") && boolKnown[name] {
+			flags = append(flags, a)
+			continue
+		}
+		if strings.HasPrefix(a, "-") && valKnown[name] {
 			flags = append(flags, a)
 			if !strings.Contains(a, "=") && i+1 < len(args) {
 				i++

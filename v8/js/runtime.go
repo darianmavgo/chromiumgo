@@ -64,6 +64,7 @@ type Runtime struct {
 
 	hostFns map[string]func(args []any) (any, error)
 	errs    []error
+	wasm    *wasmState
 }
 
 // Options configure a Runtime.
@@ -96,11 +97,15 @@ func New(opt Options) (*Runtime, error) {
 	}
 	vm.SetMaxStackSize(8 << 20)
 	r.registerCore()
+	r.initWasmHost()
 	return r, nil
 }
 
-// Close frees the VM.
-func (r *Runtime) Close() error { return r.vm.Close() }
+// Close frees the VM and any WebAssembly runtime.
+func (r *Runtime) Close() error {
+	r.closeWasm()
+	return r.vm.Close()
+}
 
 // VM is the underlying QuickJS VM, for bindings in other packages.
 func (r *Runtime) VM() *q.VM { return r.vm }
@@ -137,6 +142,10 @@ func (r *Runtime) RunPrelude() error {
 // Eval runs a classic script as one task (then its microtasks). An
 // exception is reported to the console and window.onerror, and returned.
 func (r *Runtime) Eval(src, name string) error {
+	// Ensure completion value is undefined: Runtime.Eval discards it, and
+	// modernc.org/quickjs errors with "TypeError: circular reference" when
+	// converting a circular completion object (like window or a DOM node) to Go.
+	src = src + "\n;void 0;"
 	if name != "" {
 		src = src + "\n//# sourceURL=" + strings.ReplaceAll(name, "\n", "")
 	}

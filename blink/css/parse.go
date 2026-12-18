@@ -143,7 +143,10 @@ func parseDecls(s string, order *int) []Decl {
 		if !ok {
 			continue
 		}
-		prop = strings.ToLower(strings.TrimSpace(prop))
+		prop = strings.TrimSpace(prop)
+		if !strings.HasPrefix(prop, "--") {
+			prop = strings.ToLower(prop)
+		}
 		val = strings.TrimSpace(val)
 		imp := false
 		if i := strings.LastIndex(strings.ToLower(val), "!important"); i >= 0 {
@@ -156,6 +159,10 @@ func parseDecls(s string, order *int) []Decl {
 }
 
 func expand(prop, val string, imp bool, order *int, out *[]Decl) {
+	if strings.HasPrefix(prop, "--") {
+		emit(prop, val, imp, order, out)
+		return
+	}
 	switch prop {
 	case "margin", "padding":
 		sides := boxSides(val)
@@ -168,12 +175,20 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 		}
 	case "margin-top", "margin-right", "margin-bottom", "margin-left",
 		"padding-top", "padding-right", "padding-bottom", "padding-left",
-		"width", "height", "display", "color", "background-color",
+		"width", "height", "min-width", "max-width", "min-height", "max-height",
+		"display", "color", "background-color", "opacity",
+		"box-sizing", "position", "top", "right", "bottom", "left",
+		"flex", "flex-direction", "justify-content", "align-items", "flex-grow",
+		"gap", "column-gap", "row-gap",
 		"font-size", "font-weight", "font-style", "font-family",
 		"text-align", "line-height", "white-space", "border-color":
 		emit(prop, val, imp, order, out)
 	case "background":
 		for _, tok := range tokenize(val) {
+			if strings.Contains(tok, "var(") {
+				emit("background-color", tok, imp, order, out)
+				return
+			}
 			if _, _, ok := ParseColor(tok); ok {
 				emit("background-color", tok, imp, order, out)
 				return

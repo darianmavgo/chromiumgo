@@ -88,3 +88,33 @@ func TestBodyMargin(t *testing.T) {
 		t.Fatalf("default body margin: x=%v y=%v w=%v", a.X, a.Y, a.W)
 	}
 }
+
+func TestFlexBorderBoxVarsAndPosition(t *testing.T) {
+	doc, styles := styled(t, `<style>
+		:root { --col-w: 100px; --gap: 20px; }
+		body { margin: 0; }
+		#row { display: flex; gap: var(--gap); width: 320px; }
+		#a { width: var(--col-w); padding: 10px; box-sizing: border-box; height: 40px; }
+		#b { flex-grow: 1; height: 40px; }
+		#rel { position: relative; left: 15px; top: 5px; width: 50px; height: 20px; }
+	</style><body>
+		<div id="row"><div id="a"></div><div id="b"></div></div>
+		<div id="rel"></div>
+	</body>`)
+	root := Layout(doc, styles, nil, skia.NewFonts(), 400)
+	a := root.ByID("a")
+	b := root.ByID("b")
+	rel := root.ByID("rel")
+	if a == nil || b == nil || rel == nil {
+		t.Fatal("missing flex/rel boxes")
+	}
+	if a.W != 100 || a.ContentW != 80 {
+		t.Fatalf("border-box a: W=%v ContentW=%v, want 100 / 80", a.W, a.ContentW)
+	}
+	if b.X != 120 || b.W != 200 {
+		t.Fatalf("flex item b: X=%v W=%v, want X=120 W=200", b.X, b.W)
+	}
+	if rel.X != 15 || rel.Y != 45 {
+		t.Fatalf("relative rel: X=%v Y=%v, want X=15 Y=45", rel.X, rel.Y)
+	}
+}
