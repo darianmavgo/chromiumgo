@@ -1534,6 +1534,15 @@ func (e *engine) layoutFlex(b *Box, n *dom.Node, st *css.Style, contentX, conten
 		}
 		for _, ch := range boxes {
 			switch st.AlignItems {
+			case "stretch", "":
+				if ch.Style == nil || ch.Style.Height.Unit == css.UnitAuto {
+					targetH := crossH - ch.Margin[0] - ch.Margin[2]
+					if targetH > ch.H {
+						delta := targetH - ch.H
+						ch.H = targetH
+						ch.ContentH += delta
+					}
+				}
 			case "center":
 				if ch.H < crossH {
 					shiftBox(ch, 0, (crossH-ch.H)/2)

@@ -219,4 +219,31 @@ func TestFlexShrinkZeroCarouselSlides(t *testing.T) {
 	}
 }
 
+func TestFlexAlignItemsStretchCrossAxisHeight(t *testing.T) {
+	html := `<!doctype html><html><head><style>
+		* { box-sizing: border-box; margin: 0; padding: 0; }
+		#outline { display: flex; flex-direction: row; align-items: stretch; width: 370px; height: 56px; }
+		#capL { width: 8px; border: 1px solid #ccc; }
+		#mid { border-bottom: 1px solid #ccc; }
+		#capR { flex-grow: 1; border: 1px solid #ccc; }
+	</style></head><body>
+		<div id="outline"><div id="capL"></div><div id="mid">Email</div><div id="capR"></div></div>
+	</body></html>`
+	doc, err := dom.ParseString(html)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := 0
+	rules := css.Parse(css.UserAgent, css.OriginUA, &order)
+	rules = append(rules, css.Parse(doc.First("style").TextContent(), css.OriginAuthor, &order)...)
+	styles := css.Apply(doc, rules)
+	root := Layout(doc, styles, nil, skia.NewFonts(), 800)
+	for _, id := range []string{"capL", "mid", "capR"} {
+		b := root.ByID(id)
+		if b == nil || b.H != 56 {
+			t.Fatalf("#%s height = %v, want 56 (align-items: stretch)", id, b)
+		}
+	}
+}
+
 
