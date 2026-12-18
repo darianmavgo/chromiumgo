@@ -935,7 +935,15 @@ func (p *Page) hostCall(a []any) (any, error) {
 		var bodyBytes []byte
 		if len(a) > 5 && a[5] != nil {
 			if s := fmt.Sprint(a[5]); s != "" {
-				bodyBytes = []byte(s)
+				if len(a) > 6 && a[6] == true {
+					if dec, derr := base64.StdEncoding.DecodeString(s); derr == nil {
+						bodyBytes = dec
+					} else {
+						bodyBytes = []byte(s)
+					}
+				} else {
+					bodyBytes = []byte(s)
+				}
 			}
 		}
 		u, err := url.Parse(reqURL)

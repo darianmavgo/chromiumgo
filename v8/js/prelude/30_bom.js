@@ -9,15 +9,18 @@
   const host = (...a) => (typeof __host === "function" ? __host(...a) : null);
 
   // ---- Window as EventTarget ----------------------------------------------
+  function Window() {}
+  Object.setPrototypeOf(Window.prototype, EventTarget.prototype);
+  try { Object.setPrototypeOf(g, Window.prototype); } catch (_) {}
   for (const m of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
-    define(g, m, EventTarget.prototype[m]);
+    define(Window.prototype, m, EventTarget.prototype[m]);
   }
   g.__defineHandlers(g, g.__handlerNames.concat([
     "onhashchange", "onpopstate", "onunload", "onbeforeunload", "onmessage",
     "onmessageerror", "onstorage", "onpageshow", "onpagehide", "ononline",
     "onoffline", "onunhandledrejection", "onrejectionhandled", "onlanguagechange",
   ]));
-  define(g, "Window", function Window() {});
+  define(g, "Window", Window);
   define(g, "isSecureContext", true);
   define(g, "crossOriginIsolated", false);
 
@@ -730,7 +733,22 @@
       fetches.set(id, { resolve, reject });
       const hdrs = {};
       req.headers.forEach((v, k) => { hdrs[k] = v; });
-      const res = host("fetch", id, req.method, req.url, JSON.stringify(hdrs), req._body == null ? "" : String(req._body));
+      let bodyArg = "";
+      let isBinary = false;
+      if (req._body != null) {
+        if (req._body instanceof ArrayBuffer || ArrayBuffer.isView(req._body)) {
+          const bytes = req._body instanceof ArrayBuffer
+            ? new Uint8Array(req._body)
+            : new Uint8Array(req._body.buffer, req._body.byteOffset, req._body.byteLength);
+          let bin = "";
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          bodyArg = btoa(bin);
+          isBinary = true;
+        } else {
+          bodyArg = String(req._body);
+        }
+      }
+      const res = host("fetch", id, req.method, req.url, JSON.stringify(hdrs), bodyArg, isBinary);
       if (res === false) {
         fetches.delete(id);
         reject(new TypeError("fetch unavailable"));

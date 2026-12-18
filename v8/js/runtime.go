@@ -341,7 +341,20 @@ func (r *Runtime) microtasks() {
 
 func (r *Runtime) report(err error) {
 	r.errs = append(r.errs, err)
-	r.console("error", "Uncaught "+err.Error())
+	msg := "Uncaught " + err.Error()
+	var qe *q.Error
+	if errors.As(err, &qe) {
+		if qe.Stack != "" {
+			msg += "\n" + strings.TrimRight(qe.Stack, "\n")
+		} else if qe.LineNumber > 0 {
+			loc := qe.FileName
+			if loc == "" {
+				loc = "<eval>"
+			}
+			msg += fmt.Sprintf(" (%s:%d:%d)", loc, qe.LineNumber, qe.ColumnNumber)
+		}
+	}
+	r.console("error", msg)
 }
 
 // Post queues fn to run on the owner goroutine as a task. It is safe from
