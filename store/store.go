@@ -69,6 +69,15 @@ func (s *Store) migrate() error {
 			value  TEXT NOT NULL,
 			PRIMARY KEY (origin, key)
 		);
+		CREATE TABLE IF NOT EXISTS autofill (
+			name      TEXT NOT NULL,
+			value     TEXT NOT NULL,
+			count     INTEGER NOT NULL DEFAULT 1,
+			last_used INTEGER NOT NULL DEFAULT 0,
+			source    TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (name, value)
+		);
+		CREATE INDEX IF NOT EXISTS idx_autofill_name ON autofill(name, count DESC, last_used DESC);
 	`)
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
