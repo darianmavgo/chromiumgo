@@ -302,20 +302,21 @@ public final class UILinkClient: @unchecked Sendable {
             let cancelMsg = WireMsg(t: "cancel", id: id, m: nil, p: nil, r: nil, e: nil)
             if let data = try? JSONEncoder().encode(cancelMsg),
                let frame = try? UILinkCodec.encode(jsonBytes: data) {
-                try? writeAll(frame)
+                try? self.writeAll(frame)
             }
         }
     }
 
     /// Closes the UI's end of the socketpair, delivering EOF so chromiumgo-engine exits cleanly.
     public func close() {
-        let toFail: [CheckedContinuation<Data, Error>] = stateLock.withLock {
-            if closed { return [] }
+        let (didClose, toFail): (Bool, [CheckedContinuation<Data, Error>]) = stateLock.withLock {
+            if closed { return (false, []) }
             closed = true
             let vals = Array(pending.values)
             pending.removeAll()
-            return vals
+            return (true, vals)
         }
+        guard didClose else { return }
         Darwin.close(fd)
         for cont in toFail {
             cont.resume(throwing: UILinkError.closed)

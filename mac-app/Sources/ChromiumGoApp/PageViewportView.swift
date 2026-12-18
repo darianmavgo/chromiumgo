@@ -1,5 +1,6 @@
 import AppKit
 import ChromiumGoKit
+import QuartzCore
 import SwiftUI
 
 /// Native AppKit NSView presenting the Go engine's rendered RGBA CGImage at
