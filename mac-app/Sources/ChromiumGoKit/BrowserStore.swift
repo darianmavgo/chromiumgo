@@ -1,0 +1,285 @@
+import CoreGraphics
+import Foundation
+import Observation
+
+/// Main-actor observable store bridging ChromiumGo's pure-Go engine over UILink
+/// to the native macOS SwiftUI + AppKit browser chrome (tabs, omnibox, viewport).
+@MainActor
+@Observable
+public final class BrowserStore {
+    public var tabs: [TabInfo] = []
+    public var activeTabID: Int = 0
+    public var omniboxText: String = ""
+    public var isEditingOmnibox: Bool = false
+    public var focusOmniboxSignal: Int = 0
+    public var suggestions: [OmniboxSuggestion] = []
+    public var hoverURL: String = ""
+    public var cursorKind: String = "default"
+    public var pageImage: CGImage?
+    public var pageScale: Double = 2.0
+    public var errorBanner: String?
+    public var connected: Bool = false
+
+    private var client: UILinkClient?
+    private var lastFrameSeq: UInt64 = 0
+    private var suggestTask: Task<Void, Never>?
+
+    public init() {}
+
+    public var activeTab: TabInfo? {
+        tabs.first(where: { $0.id == activeTabID })
+    }
+
+    public var windowTitle: String {
+        if let t = activeTab, !t.title.isEmpty {
+            return "\(t.title) — ChromiumGo"
+        }
+        return "ChromiumGo"
+    }
+
+    public func start(initialURL: String = "", width: Int = 1200, height: Int = 760, scale: Double = 2.0) {
+        guard client == nil else { return }
+        do {
+            let link = try UILinkClient.launch(
+                initialURL: initialURL,
+                width: width,
+                height: height,
+                scale: scale,
+                onNotice: { [weak self] method, data in
+                    Task { @MainActor [weak self] in
+                        self?.handleNotice(method: method, data: data)
+                    }
+                },
+                onDisconnect: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.connected = false
+                    }
+                }
+            )
+            self.client = link
+            Task {
+                do {
+                    _ = try await link.hello(name: "chromiumgo-mac", version: "0.2.0")
+                    self.connected = true
+                    self.errorBanner = nil
+                    let st: BrowserState = try await link.call(method: HostMethod.stateGet)
+                    self.apply(state: st)
+                } catch {
+                    self.errorBanner = error.localizedDescription
+                }
+            }
+        } catch {
+            self.errorBanner = error.localizedDescription
+        }
+    }
+
+    public func shutdown() {
+        suggestTask?.cancel()
+        if let link = client {
+            client = nil
+            link.close()
+        }
+        connected = false
+    }
+
+    private func handleNotice(method: String, data: Data) {
+        let dec = JSONDecoder()
+        switch method {
+        case HostNotice.state:
+            if let st = try? dec.decode(BrowserState.self, from: data) {
+                apply(state: st)
+            }
+        case HostNotice.frame:
+            if let fr = try? dec.decode(FrameNotice.self, from: data), fr.seq >= lastFrameSeq {
+                lastFrameSeq = fr.seq
+                loadFrame(fr)
+            }
+        default:
+            break
+        }
+    }
+
+    private func apply(state: BrowserState) {
+        tabs = state.tabs
+        activeTabID = state.activeTabID
+        hoverURL = state.hoverURL ?? ""
+        cursorKind = state.cursor
+        pageScale = state.scale
+        if !isEditingOmnibox, let active = state.activeTab {
+            omniboxText = active.url
+        }
+    }
+
+    /// Reads the raw RGBA8 pixels written by the Go engine's double-buffered
+    /// framebuffer directly into a CoreGraphics CGImage (zero PNG round-trip).
+    private func loadFrame(_ fr: FrameNotice) {
+        guard fr.width > 0, fr.height > 0, fr.stride >= fr.width * 4 else { return }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: fr.path), options: .mappedIfSafe),
+              data.count >= fr.stride * fr.height else { return }
+        guard let provider = CGDataProvider(data: data as CFData) else { return }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        // Go's image.NRGBA is non-premultiplied RGBA byte order -> .last | .byteOrder32Big.
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        if let img = CGImage(
+            width: fr.width,
+            height: fr.height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: fr.stride,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ) {
+            self.pageImage = img
+            self.pageScale = fr.scale
+        }
+    }
+
+    // MARK: - Browser Actions (UI -> Go Engine)
+
+    public func focusOmnibox() {
+        focusOmniboxSignal += 1
+        isEditingOmnibox = true
+        updateSuggestions(query: omniboxText)
+    }
+
+    public func submitOmnibox(_ raw: String? = nil) {
+        let input = (raw ?? omniboxText).trimmingCharacters(in: .whitespacesAndNewlines)
+        isEditingOmnibox = false
+        suggestions = []
+        guard !input.isEmpty else { return }
+        navigate(input)
+    }
+
+    public func acceptSuggestion(_ s: OmniboxSuggestion) {
+        isEditingOmnibox = false
+        suggestions = []
+        if s.kind == "tab", let tid = s.tabID {
+            selectTab(id: tid)
+            return
+        }
+        omniboxText = s.url
+        navigate(s.url)
+    }
+
+    public func updateSuggestions(query: String) {
+        suggestTask?.cancel()
+        guard let link = client else { return }
+        suggestTask = Task {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            guard !Task.isCancelled else { return }
+            if let res: SuggestResult = try? await link.call(method: HostMethod.omniboxSuggest, params: SuggestParams(query: query)) {
+                self.suggestions = res.suggestions
+            }
+        }
+    }
+
+    public func newTab(url: String = "", activate: Bool = true) {
+        guard let link = client else { return }
+        Task {
+            let _: TabResult? = try? await link.call(method: HostMethod.tabNew, params: TabNewParams(url: url, activate: activate))
+            if url.isEmpty && activate {
+                self.focusOmnibox()
+            }
+        }
+    }
+
+    public func closeTab(id: Int = 0) {
+        guard let link = client else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.tabClose, params: TabIDParams(tabID: id))
+        }
+    }
+
+    public func selectTab(id: Int) {
+        guard let link = client else { return }
+        isEditingOmnibox = false
+        suggestions = []
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.tabSelect, params: TabIDParams(tabID: id))
+        }
+    }
+
+    public func selectTabIndex(_ index: Int) {
+        guard let link = client else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.tabSelectIndex, params: TabIndexParams(index: index))
+        }
+    }
+
+    public func nextTab() {
+        guard let link = client else { return }
+        Task { let _: OKResult? = try? await link.call(method: HostMethod.tabNext) }
+    }
+
+    public func prevTab() {
+        guard let link = client else { return }
+        Task { let _: OKResult? = try? await link.call(method: HostMethod.tabPrev) }
+    }
+
+    public func navigate(_ input: String, tabID: Int = 0) {
+        guard let link = client else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.navGo, params: NavParams(tabID: tabID, input: input))
+        }
+    }
+
+    public func back() {
+        guard let link = client else { return }
+        Task { let _: OKResult? = try? await link.call(method: HostMethod.navBack, params: TabIDParams(tabID: activeTabID)) }
+    }
+
+    public func forward() {
+        guard let link = client else { return }
+        Task { let _: OKResult? = try? await link.call(method: HostMethod.navForward, params: TabIDParams(tabID: activeTabID)) }
+    }
+
+    public func reloadOrStop() {
+        guard let link = client else { return }
+        let method = (activeTab?.loading == true) ? HostMethod.navStop : HostMethod.navReload
+        Task { let _: OKResult? = try? await link.call(method: method, params: TabIDParams(tabID: activeTabID)) }
+    }
+
+    public func resizeViewport(width: Int, height: Int, scale: Double) {
+        guard let link = client, width >= 100, height >= 100 else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.viewportResize, params: ResizeParams(width: width, height: height, scale: scale))
+        }
+    }
+
+    public func click(x: Double, y: Double, button: Int = 1, openInNewTab: Bool = false) {
+        isEditingOmnibox = false
+        suggestions = []
+        guard let link = client else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.inputClick, params: ClickParams(x: x, y: y, button: button, openInNewTab: openInNewTab))
+        }
+    }
+
+    public func hover(x: Double, y: Double) {
+        guard let link = client else { return }
+        Task {
+            if let res: HoverResult = try? await link.call(method: HostMethod.inputHover, params: HoverParams(x: x, y: y)) {
+                self.hoverURL = res.linkURL ?? ""
+                self.cursorKind = res.cursor
+            }
+        }
+    }
+
+    public func scroll(dx: Double = 0, dy: Double) {
+        guard let link = client else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.inputScroll, params: ScrollParams(dx: dx, dy: dy))
+        }
+    }
+
+    public func keyPress(rune: String? = nil, name: String? = nil, ctrl: Bool = false, alt: Bool = false, shift: Bool = false, meta: Bool = false) {
+        guard let link = client else { return }
+        Task {
+            let _: OKResult? = try? await link.call(method: HostMethod.inputKey, params: KeyParams(rune: rune, name: name, ctrl: ctrl, alt: alt, shift: shift, meta: meta))
+        }
+    }
+}

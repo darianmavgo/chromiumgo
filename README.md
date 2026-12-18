@@ -20,7 +20,18 @@ go build -o chromiumgo ./cmd/chromiumgo
 ./chromiumgo config get user_agent
 ```
 
-## Interactive shell
+## macOS App (Darwin — Tabs, Omnibox, Native UI + Go IPC)
+
+```bash
+make macos        # builds mac-app/build/ChromiumGo.app (Swift UI + bundled pure-Go chromiumgo-engine)
+make macos-run    # build and launch on macOS
+make macos-test   # Go IPC tests + Swift live-engine checks
+make darwin-engine # cross-compile pure-Go darwin/arm64 + darwin/amd64 engine binaries
+```
+
+The native macOS SwiftUI/AppKit app (`mac-app/`) spawns `chromiumgo-engine` (`CGO_ENABLED=0`) over a private inherited `AF_UNIX` `socketpair` following [godeep](https://github.com/darianmavgo/godeep)'s UILink IPC paradigm: tabs (`⌘T`, `⌘W`, `⌘1..9`), Omnibox with live autocomplete (`⌘L`), Retina viewport rendering over double-buffered raw RGBA frames, link hover preview, and `⌘`-click background tabs. See [docs/mac-ui-ipc.md](docs/mac-ui-ipc.md).
+
+## Interactive shell (Linux / X11)
 
 ```bash
 go build -o bin/chromiumgo-shell ./cmd/chromiumgo-shell

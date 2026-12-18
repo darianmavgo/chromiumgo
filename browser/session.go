@@ -1,0 +1,874 @@
+package browser
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"math"
+	"net/url"
+	"strings"
+
+	"github.com/darianmavgo/chromiumgo/blink/dom"
+	"github.com/darianmavgo/chromiumgo/blink/layout"
+	"github.com/darianmavgo/chromiumgo/blink/paint"
+	"github.com/darianmavgo/chromiumgo/content"
+	"github.com/darianmavgo/chromiumgo/net/fetch"
+	"github.com/darianmavgo/chromiumgo/skia"
+	"github.com/darianmavgo/chromiumgo/store"
+)
+
+// TabInfo is the JSON-serializable summary of one browser tab sent to native UIs.
+type TabInfo struct {
+	ID           int     `json:"id"`
+	Title        string  `json:"title"`
+	URL          string  `json:"url"`
+	Loading      bool    `json:"loading"`
+	CanGoBack    bool    `json:"can_go_back"`
+	CanGoForward bool    `json:"can_go_forward"`
+	ScrollY      float64 `json:"scroll_y"`
+	DocHeight    float64 `json:"doc_height"`
+}
+
+// StateSnapshot is the complete browser chrome state pushed to native UIs over IPC.
+type StateSnapshot struct {
+	Tabs        []TabInfo `json:"tabs"`
+	ActiveTabID int       `json:"active_tab_id"`
+	HoverURL    string    `json:"hover_url,omitempty"`
+	Cursor      string    `json:"cursor"` // "default", "pointer", "text"
+	ViewportW   int       `json:"viewport_w"`
+	ViewportH   int       `json:"viewport_h"`
+	Scale       float64   `json:"scale"`
+}
+
+// TabLoadResult is an async page load completion belonging to a specific tab.
+type TabLoadResult struct {
+	TabID   int
+	Gen     int
+	Kind    loadKind
+	Request string
+	Page    *content.Page
+	Box     *layout.Box
+	Width   float64
+	Err     error
+}
+
+// Tab holds one tab's page, layout, history, scroll offset, and in-flight load.
+type Tab struct {
+	ID      int
+	Page    *content.Page
+	Box     *layout.Box
+	BoxW    float64
+	DocH    float64
+	ScrollY float64
+
+	History []Entry
+	HPos    int
+
+	Gen     int
+	Cancel  context.CancelFunc
+	Loading bool
+	Pending Entry
+	PendKnd loadKind
+}
+
+func (t *Tab) url() string {
+	if t.Loading && t.Pending.URL != "" {
+		return t.Pending.URL
+	}
+	if t.HPos >= 0 && t.HPos < len(t.History) {
+		return t.History[t.HPos].URL
+	}
+	return ""
+}
+
+func (t *Tab) title() string {
+	if t.Page != nil && t.Page.Title != "" {
+		return t.Page.Title
+	}
+	if u := t.url(); u != "" {
+		return u
+	}
+	return "New Tab"
+}
+
+func (t *Tab) canGoBack() bool    { return t.HPos > 0 }
+func (t *Tab) canGoForward() bool { return t.HPos >= 0 && t.HPos < len(t.History)-1 }
+
+func (t *Tab) info() TabInfo {
+	return TabInfo{
+		ID:           t.ID,
+		Title:        t.title(),
+		URL:          t.url(),
+		Loading:      t.Loading,
+		CanGoBack:    t.canGoBack(),
+		CanGoForward: t.canGoForward(),
+		ScrollY:      t.ScrollY,
+		DocHeight:    t.DocH,
+	}
+}
+
+// Session is a multi-tab browser controller with an Omnibox, persistent
+// history, JS/link interaction, and page-only viewport rendering designed to
+// drive a native UI process (macOS Swift/AppKit via UILink IPC).
+//
+// A Session is owned by one goroutine; loads run on worker goroutines and
+// report back on Loads().
+type Session struct {
+	ctx            context.Context
+	fetcher        *fetch.Fetcher
+	store          *store.Store
+	history        *historyLog
+	searchTemplate string
+	fonts          *skia.Fonts
+
+	cssW, cssH int
+	dw, dh     int
+	scale      float64
+
+	tabs     []*Tab
+	active   int // index in tabs
+	nextID   int
+	loads    chan TabLoadResult
+	hoverURL string
+	cursor   string
+
+	dirtyFrame bool
+	dirtyState bool
+
+	// Go launches background loads (defaults to `go fn()`).
+	Go func(func())
+}
+
+// NewSession creates a multi-tab browser session sized for a native page
+// viewport of cssW×cssH CSS pixels at the given Retina/HiDPI scale.
+func NewSession(ctx context.Context, f *fetch.Fetcher, st *store.Store, cssW, cssH int, scale float64) *Session {
+	if f == nil {
+		f = fetch.New()
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	if cssW < 100 {
+		cssW = 1024
+	}
+	if cssH < 100 {
+		cssH = 700
+	}
+	searchTmpl := DefaultSearchTemplate
+	if st != nil {
+		if v, ok, err := st.Get(ctx, "search_engine"); err == nil && ok && strings.Contains(v, "%s") {
+			searchTmpl = v
+		}
+	}
+	s := &Session{
+		ctx:            ctx,
+		fetcher:        f,
+		store:          st,
+		history:        newHistoryLog(ctx, st),
+		searchTemplate: searchTmpl,
+		fonts:          skia.NewFonts(),
+		cssW:           cssW,
+		cssH:           cssH,
+		dw:             max(int(math.Round(float64(cssW)*scale)), 1),
+		dh:             max(int(math.Round(float64(cssH)*scale)), 1),
+		scale:          scale,
+		loads:          make(chan TabLoadResult, 16),
+		cursor:         "default",
+		dirtyFrame:     true,
+		dirtyState:     true,
+		Go:             func(fn func()) { go fn() },
+	}
+	return s
+}
+
+// Loads delivers completed async page loads to be passed to Finish.
+func (s *Session) Loads() <-chan TabLoadResult { return s.loads }
+
+// DirtyFrame reports whether PageFrame() needs to be re-rendered.
+func (s *Session) DirtyFrame() bool { return s.dirtyFrame }
+
+// DirtyState reports whether StateSnapshot() changed since the last call to Snapshot().
+func (s *Session) DirtyState() bool { return s.dirtyState }
+
+// ActiveTab returns the currently active tab (or nil if none exist).
+func (s *Session) ActiveTab() *Tab {
+	if s.active < 0 || s.active >= len(s.tabs) {
+		return nil
+	}
+	return s.tabs[s.active]
+}
+
+// TabByID looks up a tab by ID (0 resolves to the active tab).
+func (s *Session) TabByID(id int) *Tab {
+	if id == 0 {
+		return s.ActiveTab()
+	}
+	for _, t := range s.tabs {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// NewTab opens a new tab (defaulting to chromiumgo://newtab when rawInput is empty).
+func (s *Session) NewTab(rawInput string, activate bool) *Tab {
+	s.nextID++
+	t := &Tab{ID: s.nextID, HPos: -1}
+	s.tabs = append(s.tabs, t)
+	if activate || len(s.tabs) == 1 {
+		s.active = len(s.tabs) - 1
+		s.hoverURL = ""
+		s.cursor = "default"
+		s.dirtyFrame = true
+	}
+	s.dirtyState = true
+	if strings.TrimSpace(rawInput) == "" {
+		rawInput = URLNewTab
+	}
+	s.NavigateTab(t.ID, rawInput)
+	return t
+}
+
+// CloseTab closes tabID. If the last tab is closed, a fresh New Tab opens.
+func (s *Session) CloseTab(tabID int) bool {
+	idx := -1
+	for i, t := range s.tabs {
+		if t.ID == tabID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	t := s.tabs[idx]
+	s.stopTab(t)
+	if t.Page != nil {
+		_ = t.Page.Close()
+		t.Page = nil
+	}
+	s.tabs = append(s.tabs[:idx], s.tabs[idx+1:]...)
+	if len(s.tabs) == 0 {
+		s.active = -1
+		s.NewTab(URLNewTab, true)
+		return true
+	}
+	if s.active >= len(s.tabs) {
+		s.active = len(s.tabs) - 1
+	} else if idx < s.active {
+		s.active--
+	}
+	s.hoverURL = ""
+	s.cursor = "default"
+	s.dirtyFrame = true
+	s.dirtyState = true
+	return true
+}
+
+// SelectTab switches focus to tabID.
+func (s *Session) SelectTab(tabID int) bool {
+	for i, t := range s.tabs {
+		if t.ID == tabID {
+			if s.active != i {
+				s.active = i
+				s.hoverURL = ""
+				s.cursor = "default"
+				s.relayoutTab(t)
+				s.dirtyFrame = true
+				s.dirtyState = true
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// SelectTabIndex selects the 0-based tab index (for Cmd+1..9).
+func (s *Session) SelectTabIndex(idx int) bool {
+	if idx < 0 || idx >= len(s.tabs) {
+		return false
+	}
+	return s.SelectTab(s.tabs[idx].ID)
+}
+
+// NextTab cycles to the next tab.
+func (s *Session) NextTab() {
+	if len(s.tabs) <= 1 {
+		return
+	}
+	s.SelectTabIndex((s.active + 1) % len(s.tabs))
+}
+
+// PrevTab cycles to the previous tab.
+func (s *Session) PrevTab() {
+	if len(s.tabs) <= 1 {
+		return
+	}
+	s.SelectTabIndex((s.active - 1 + len(s.tabs)) % len(s.tabs))
+}
+
+// NavigateTab resolves rawInput through the Omnibox and loads it in tabID (0 = active).
+func (s *Session) NavigateTab(tabID int, rawInput string) {
+	t := s.TabByID(tabID)
+	if t == nil {
+		t = s.NewTab(rawInput, true)
+		return
+	}
+	resolved, _ := ResolveOmnibox(rawInput, s.searchTemplate)
+	s.startTab(t, Entry{URL: resolved}, loadNew)
+}
+
+// Back moves tabID one step back in its session history.
+func (s *Session) Back(tabID int) {
+	t := s.TabByID(tabID)
+	if t != nil && t.canGoBack() {
+		s.saveTabScroll(t)
+		s.startTab(t, t.History[t.HPos-1], loadHistory)
+	}
+}
+
+// Forward moves tabID one step forward in its session history.
+func (s *Session) Forward(tabID int) {
+	t := s.TabByID(tabID)
+	if t != nil && t.canGoForward() {
+		s.saveTabScroll(t)
+		s.startTab(t, t.History[t.HPos+1], loadHistory)
+	}
+}
+
+// Reload reloads the active entry in tabID.
+func (s *Session) Reload(tabID int) {
+	t := s.TabByID(tabID)
+	if t != nil && t.HPos >= 0 {
+		s.saveTabScroll(t)
+		s.startTab(t, t.History[t.HPos], loadReload)
+	}
+}
+
+// Stop cancels any in-flight load in tabID.
+func (s *Session) Stop(tabID int) {
+	if t := s.TabByID(tabID); t != nil {
+		s.stopTab(t)
+	}
+}
+
+func (s *Session) stopTab(t *Tab) {
+	if t.Cancel != nil {
+		t.Cancel()
+		t.Cancel = nil
+	}
+	if t.Loading {
+		t.Loading = false
+		t.Gen++
+		s.dirtyState = true
+		if t == s.ActiveTab() {
+			s.dirtyFrame = true
+		}
+	}
+}
+
+func (s *Session) saveTabScroll(t *Tab) {
+	if t.HPos >= 0 && t.HPos < len(t.History) {
+		t.History[t.HPos].ScrollY = t.ScrollY
+	}
+}
+
+func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
+	s.stopTab(t)
+	t.Gen++
+	gen := t.Gen
+	ctx, cancel := context.WithCancel(s.ctx)
+	t.Cancel = cancel
+	t.Loading = true
+	t.Pending, t.PendKnd = e, kind
+	s.dirtyState = true
+
+	width := float64(s.cssW)
+	height := float64(s.cssH)
+	f := s.fetcher
+	histCopy := s.history.list()
+
+	s.Go(func() {
+		r := TabLoadResult{TabID: t.ID, Gen: gen, Kind: kind, Request: e.URL, Width: width}
+		if markup, ok := buildBuiltinHTML(e.URL, histCopy); ok {
+			r.Page, r.Err = content.LoadHTMLWithOptions(ctx, e.URL, markup, content.Options{
+				ViewportWidth:  width,
+				ViewportHeight: height,
+				Fetcher:        f,
+			})
+		} else {
+			r.Page, r.Err = content.LoadWithOptions(ctx, e.URL, content.Options{
+				ViewportWidth:  width,
+				ViewportHeight: height,
+				Fetcher:        f,
+			})
+		}
+		if r.Err != nil && ctx.Err() == nil {
+			r.Page, r.Err = errorPage(ctx, e.URL, r.Err, f)
+		}
+		if r.Err == nil && r.Page != nil {
+			r.Box = r.Page.Layout(width)
+		}
+		select {
+		case s.loads <- r:
+		case <-ctx.Done():
+		}
+	})
+}
+
+// Finish installs a completed TabLoadResult into its target tab.
+func (s *Session) Finish(r TabLoadResult) {
+	t := s.TabByID(r.TabID)
+	if t == nil || r.Gen != t.Gen {
+		if r.Page != nil {
+			_ = r.Page.Close()
+		}
+		return
+	}
+	t.Loading = false
+	t.Cancel = nil
+	s.dirtyState = true
+	if r.Err != nil || r.Page == nil {
+		return
+	}
+	if t.Page != nil && t.Page != r.Page {
+		_ = t.Page.Close()
+	}
+	t.Page, t.Box, t.BoxW = r.Page, r.Box, r.Width
+	_, t.DocH = t.Box.Extent()
+
+	entry := Entry{URL: r.Page.URL}
+	switch r.Kind {
+	case loadNew:
+		if t.HPos >= 0 && t.History[t.HPos].URL == entry.URL {
+			t.History[t.HPos] = entry
+		} else {
+			t.History = append(t.History[:t.HPos+1], entry)
+			t.HPos++
+		}
+		t.ScrollY = 0
+	case loadHistory:
+		idx := tabHistoryIndex(t, t.Pending)
+		if idx < 0 {
+			idx = t.HPos
+		}
+		t.HPos = idx
+		t.History[idx].URL = entry.URL
+		t.ScrollY = t.History[idx].ScrollY
+	case loadReload:
+		if t.HPos >= 0 && t.HPos < len(t.History) {
+			t.History[t.HPos].URL = entry.URL
+			t.ScrollY = t.History[t.HPos].ScrollY
+		}
+	}
+	s.clampTabScroll(t)
+	if u, err := url.Parse(entry.URL); err == nil && u.Fragment != "" && r.Kind == loadNew {
+		s.scrollTabToID(t, u.Fragment)
+	}
+	s.history.record(s.ctx, entry.URL, t.title())
+	if t == s.ActiveTab() {
+		s.dirtyFrame = true
+	}
+}
+
+func tabHistoryIndex(t *Tab, e Entry) int {
+	for _, d := range []int{-1, 1} {
+		i := t.HPos + d
+		if i >= 0 && i < len(t.History) && t.History[i] == e {
+			return i
+		}
+	}
+	return -1
+}
+
+// Resize updates the native page viewport size (CSS pixels + Retina scale).
+func (s *Session) Resize(cssW, cssH int, scale float64) {
+	if scale <= 0 {
+		scale = s.scale
+	}
+	cssW = max(cssW, 100)
+	cssH = max(cssH, 100)
+	dw := max(int(math.Round(float64(cssW)*scale)), 1)
+	dh := max(int(math.Round(float64(cssH)*scale)), 1)
+	if cssW == s.cssW && cssH == s.cssH && dw == s.dw && dh == s.dh && scale == s.scale {
+		return
+	}
+	s.cssW, s.cssH, s.dw, s.dh, s.scale = cssW, cssH, dw, dh, scale
+	if t := s.ActiveTab(); t != nil {
+		s.relayoutTab(t)
+	}
+	s.dirtyFrame = true
+	s.dirtyState = true
+}
+
+func (s *Session) relayoutTab(t *Tab) {
+	if t == nil || t.Page == nil {
+		return
+	}
+	if float64(s.cssW) != t.BoxW || t.Box == nil {
+		t.Box = t.Page.Layout(float64(s.cssW))
+		t.BoxW = float64(s.cssW)
+		_, t.DocH = t.Box.Extent()
+	}
+	s.clampTabScroll(t)
+}
+
+func (s *Session) maxScroll(t *Tab) float64 {
+	if t == nil {
+		return 0
+	}
+	return math.Max(0, t.DocH-float64(s.cssH))
+}
+
+func (s *Session) clampTabScroll(t *Tab) {
+	if t == nil {
+		return
+	}
+	y := math.Round(math.Min(math.Max(0, t.ScrollY), s.maxScroll(t)))
+	if y != t.ScrollY {
+		t.ScrollY = y
+		if t == s.ActiveTab() {
+			s.dirtyFrame = true
+			s.dirtyState = true
+		}
+	}
+}
+
+func (s *Session) scrollTabToID(t *Tab, id string) bool {
+	if t == nil || t.Box == nil {
+		return false
+	}
+	if bx := t.Box.ByID(id); bx != nil {
+		t.ScrollY = bx.Y
+		s.clampTabScroll(t)
+		return true
+	}
+	return false
+}
+
+// Scroll scrolls the active tab vertically by dy CSS pixels (positive = down).
+func (s *Session) Scroll(dy float64) {
+	t := s.ActiveTab()
+	if t == nil {
+		return
+	}
+	prev := t.ScrollY
+	t.ScrollY = math.Round(math.Min(math.Max(0, t.ScrollY+dy), s.maxScroll(t)))
+	if t.ScrollY != prev {
+		s.dirtyFrame = true
+		s.dirtyState = true
+	}
+}
+
+// Hover hit-tests CSS coordinates (x, y) in the active tab viewport and updates
+// HoverURL and Cursor ("pointer" over links/buttons, "text" over inputs).
+func (s *Session) Hover(cssX, cssY float64) (linkURL, cursor string) {
+	t := s.ActiveTab()
+	cursor = "default"
+	if t != nil && t.Box != nil && t.Page != nil {
+		n := t.Box.HitTest(cssX, cssY+t.ScrollY)
+		if a := closestLink(n); a != nil {
+			if u, err := t.Page.Resolve(a.Get("href")); err == nil {
+				linkURL = u
+				cursor = "pointer"
+			}
+		} else if el := closestInteractive(n); el != nil {
+			switch el.Tag {
+			case "button":
+				cursor = "pointer"
+			case "input", "textarea":
+				cursor = "text"
+			}
+		}
+	}
+	if linkURL != s.hoverURL || cursor != s.cursor {
+		s.hoverURL = linkURL
+		s.cursor = cursor
+		s.dirtyState = true
+	}
+	return linkURL, cursor
+}
+
+func closestInteractive(n *dom.Node) *dom.Node {
+	for ; n != nil; n = n.Parent {
+		if n.Type == dom.TypeElement {
+			switch n.Tag {
+			case "button", "input", "textarea", "select":
+				return n
+			}
+		}
+	}
+	return nil
+}
+
+// Click handles a mouse click at CSS viewport coordinates (cssX, cssY).
+// button 1 = primary, button 2 = middle (opens links in new background tab).
+// openInNewTab (e.g. Cmd+Click on macOS) opens links in a new tab.
+func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
+	t := s.ActiveTab()
+	if t == nil || t.Box == nil || t.Page == nil {
+		return
+	}
+	n := t.Box.HitTest(cssX, cssY+t.ScrollY)
+	if n == nil {
+		return
+	}
+	// Dispatch JS click event if the page has a live JS runtime.
+	if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+		el := n
+		if el.Type != dom.TypeElement {
+			el = el.Parent
+		}
+		if el != nil && el.Type == dom.TypeElement {
+			id := t.Page.JSDOM.ID(el)
+			_ = t.Page.Eval(fmt.Sprintf(`(function(){ const el = __wrap(%d); if (el) el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: %g, clientY: %g })); })();`, id, cssX, cssY), "click")
+			t.Box = t.Page.Layout(float64(s.cssW))
+			t.BoxW = float64(s.cssW)
+			_, t.DocH = t.Box.Extent()
+			s.dirtyFrame = true
+			s.dirtyState = true
+		}
+	}
+
+	if a := closestLink(n); a != nil {
+		href := strings.TrimSpace(a.Get("href"))
+		if href == "" || strings.HasPrefix(strings.ToLower(href), "javascript:") {
+			return
+		}
+		if strings.HasPrefix(strings.ToLower(href), "chromiumgo://") {
+			if button == 2 || openInNewTab {
+				s.NewTab(href, !openInNewTab || button != 2)
+			} else {
+				s.NavigateTab(t.ID, href)
+			}
+			return
+		}
+		abs, err := t.Page.Resolve(href)
+		if err != nil {
+			return
+		}
+		if button == 2 || openInNewTab {
+			s.NewTab(abs, button != 2)
+			return
+		}
+		// Same-document fragment scroll.
+		cur, err1 := url.Parse(t.url())
+		next, err2 := url.Parse(abs)
+		if err1 == nil && err2 == nil && next.Fragment != "" {
+			c, nx := *cur, *next
+			c.Fragment, nx.Fragment = "", ""
+			if c == nx {
+				s.saveTabScroll(t)
+				t.History = append(t.History[:t.HPos+1], Entry{URL: abs})
+				t.HPos++
+				if !s.scrollTabToID(t, next.Fragment) {
+					t.ScrollY = 0
+				}
+				s.dirtyFrame = true
+				s.dirtyState = true
+				return
+			}
+		}
+		s.startTab(t, Entry{URL: abs}, loadNew)
+	}
+}
+
+// KeyPress handles page-level navigation & scrolling keyboard shortcuts.
+func (s *Session) KeyPress(k Key) {
+	t := s.ActiveTab()
+	page := float64(s.cssH) - lineStep
+	switch {
+	case (k.Ctrl) && (k.Rune == 't' || k.Rune == 'T'):
+		s.NewTab(URLNewTab, true)
+	case (k.Ctrl) && (k.Rune == 'w' || k.Rune == 'W'):
+		if t != nil {
+			s.CloseTab(t.ID)
+		}
+	case (k.Ctrl && (k.Rune == 'r' || k.Rune == 'R')) || k.Name == "F5":
+		if t != nil {
+			s.Reload(t.ID)
+		}
+	case k.Alt && k.Name == "Left":
+		if t != nil {
+			s.Back(t.ID)
+		}
+	case k.Alt && k.Name == "Right":
+		if t != nil {
+			s.Forward(t.ID)
+		}
+	case k.Name == "Escape":
+		if t != nil {
+			s.Stop(t.ID)
+		}
+	case k.Name == "Down":
+		s.Scroll(lineStep)
+	case k.Name == "Up":
+		s.Scroll(-lineStep)
+	case k.Name == "PageDown", k.Rune == ' ' && !k.Shift:
+		s.Scroll(page)
+	case k.Name == "PageUp", k.Rune == ' ' && k.Shift:
+		s.Scroll(-page)
+	case k.Name == "Home":
+		if t != nil {
+			t.ScrollY = 0
+			s.dirtyFrame = true
+			s.dirtyState = true
+		}
+	case k.Name == "End":
+		if t != nil {
+			t.ScrollY = s.maxScroll(t)
+			s.dirtyFrame = true
+			s.dirtyState = true
+		}
+	}
+}
+
+// Suggest returns live Omnibox autocomplete suggestions combining:
+//  1. Direct URL or search action for the typed input
+//  2. Open tab switches ("tab")
+//  3. Matching visited history ("history")
+//  4. Built-in pages & quick launch sites ("builtin")
+func (s *Session) Suggest(query string) []OmniboxSuggestion {
+	q := strings.TrimSpace(query)
+	low := strings.ToLower(q)
+	var out []OmniboxSuggestion
+	seen := map[string]bool{}
+
+	if q != "" {
+		resolved, isSearch := ResolveOmnibox(q, s.searchTemplate)
+		if isSearch {
+			out = append(out, OmniboxSuggestion{
+				Kind:  "search",
+				Title: fmt.Sprintf("Search DuckDuckGo for %q", q),
+				URL:   resolved,
+				Input: q,
+			})
+		} else {
+			out = append(out, OmniboxSuggestion{
+				Kind:  "url",
+				Title: resolved,
+				URL:   resolved,
+				Input: resolved,
+			})
+		}
+		seen[resolved] = true
+	}
+
+	// Open tabs matching query.
+	for _, t := range s.tabs {
+		u := t.url()
+		title := t.title()
+		if q != "" && !strings.Contains(strings.ToLower(u), low) && !strings.Contains(strings.ToLower(title), low) {
+			continue
+		}
+		if q == "" {
+			continue // don't clutter empty query with current tabs
+		}
+		out = append(out, OmniboxSuggestion{
+			Kind:  "tab",
+			Title: "Switch to tab: " + title,
+			URL:   u,
+			Input: u,
+			TabID: t.ID,
+		})
+	}
+
+	// Browsing history matches.
+	for _, h := range s.history.list() {
+		if seen[h.URL] {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(h.URL), low) && !strings.Contains(strings.ToLower(h.Title), low) {
+			continue
+		}
+		title := h.Title
+		if title == "" {
+			title = h.URL
+		}
+		out = append(out, OmniboxSuggestion{
+			Kind:  "history",
+			Title: title,
+			URL:   h.URL,
+			Input: h.URL,
+		})
+		seen[h.URL] = true
+		if len(out) >= 8 {
+			break
+		}
+	}
+
+	// Quick sites / built-in pages.
+	for _, bq := range builtinQuickSites {
+		if len(out) >= 10 {
+			break
+		}
+		if seen[bq.URL] {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(bq.URL), low) && !strings.Contains(strings.ToLower(bq.Title), low) {
+			continue
+		}
+		out = append(out, OmniboxSuggestion{
+			Kind:  "builtin",
+			Title: bq.Title,
+			URL:   bq.URL,
+			Input: bq.URL,
+		})
+		seen[bq.URL] = true
+	}
+	return out
+}
+
+// Snapshot returns the current StateSnapshot and clears DirtyState.
+func (s *Session) Snapshot() StateSnapshot {
+	s.dirtyState = false
+	infos := make([]TabInfo, len(s.tabs))
+	activeID := 0
+	for i, t := range s.tabs {
+		infos[i] = t.info()
+		if i == s.active {
+			activeID = t.ID
+		}
+	}
+	return StateSnapshot{
+		Tabs:        infos,
+		ActiveTabID: activeID,
+		HoverURL:    s.hoverURL,
+		Cursor:      s.cursor,
+		ViewportW:   s.cssW,
+		ViewportH:   s.cssH,
+		Scale:       s.scale,
+	}
+}
+
+// PageFrame renders ONLY the active tab's visible web page viewport (dw×dh
+// device pixels, NRGBA) with no baked-in toolbar, for native UI compositing.
+func (s *Session) PageFrame() *image.NRGBA {
+	s.dirtyFrame = false
+	t := s.ActiveTab()
+	sy := 0
+	if t != nil {
+		sy = int(math.Round(t.ScrollY * s.scale))
+	}
+	view := image.NewNRGBA(image.Rect(0, sy, s.dw, sy+s.dh))
+	if t != nil && t.Box != nil {
+		paint.PaintScaled(view, t.Box, s.scale)
+	} else {
+		skia.Fill(view, view.Bounds(), white)
+	}
+	// Normalize Rect.Min to (0,0) so callers can read Pix directly as row-major RGBA.
+	view.Rect = image.Rect(0, 0, s.dw, s.dh)
+	return view
+}
+
+// Close releases all open tab runtimes cleanly.
+func (s *Session) Close() {
+	for _, t := range s.tabs {
+		s.stopTab(t)
+		if t.Page != nil {
+			_ = t.Page.Close()
+			t.Page = nil
+		}
+	}
+}

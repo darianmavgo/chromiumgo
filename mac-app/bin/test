@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs Go IPC tests plus Swift ChromiumGoChecks against the live Go engine on macOS.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$here/.." && pwd)
+arch=$(uname -m)
+[ "$arch" = x86_64 ] && goarch=amd64 || goarch=arm64
+
+(cd "$repo" && CGO_ENABLED=0 go test -count=1 ./browser/... ./ipc/...)
+(cd "$repo" && CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -o "bin/darwin-$goarch/chromiumgo-engine" ./cmd/chromiumgo-engine)
+(cd "$here" && CHROMIUMGO_ENGINE="$repo/bin/darwin-$goarch/chromiumgo-engine" swift run chromiumgo-checks)

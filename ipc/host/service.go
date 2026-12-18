@@ -1,0 +1,446 @@
+package host
+
+import (
+	"context"
+	"fmt"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"unicode/utf8"
+
+	"github.com/darianmavgo/chromiumgo/browser"
+	"github.com/darianmavgo/chromiumgo/ipc/uilink"
+	"github.com/darianmavgo/chromiumgo/net/fetch"
+	"github.com/darianmavgo/chromiumgo/store"
+)
+
+// Options configures a browser host Service.
+type Options struct {
+	Fetcher    *fetch.Fetcher
+	Store      *store.Store
+	InitialURL string
+	Width      int
+	Height     int
+	Scale      float64
+	FrameDir   string // defaults to private temp dir
+}
+
+// Service owns a multi-tab browser.Session on a single goroutine and serves it
+// to a native UI process over uilink.
+type Service struct {
+	session  *browser.Session
+	notices  chan uilink.Notice
+	ops      chan func()
+	frameDir string
+	ownDir   bool
+	frameSeq uint64
+	shutdown context.CancelFunc
+}
+
+// NewService constructs a Service and creates the initial tab.
+func NewService(ctx context.Context, opt Options) (*Service, error) {
+	frameDir := opt.FrameDir
+	ownDir := false
+	if frameDir == "" {
+		dir, err := os.MkdirTemp("", fmt.Sprintf("chromiumgo-ui-%d-", os.Getpid()))
+		if err != nil {
+			return nil, fmt.Errorf("host: frame dir: %w", err)
+		}
+		frameDir = dir
+		ownDir = true
+	} else {
+		if err := os.MkdirAll(frameDir, 0o700); err != nil {
+			return nil, fmt.Errorf("host: frame dir: %w", err)
+		}
+	}
+
+	s := &Service{
+		session:  browser.NewSession(ctx, opt.Fetcher, opt.Store, opt.Width, opt.Height, opt.Scale),
+		notices:  make(chan uilink.Notice, 32),
+		ops:      make(chan func(), 64),
+		frameDir: frameDir,
+		ownDir:   ownDir,
+	}
+	s.session.NewTab(opt.InitialURL, true)
+	return s, nil
+}
+
+// Serve runs the browser owner loop and UILink server over rw until the UI
+// closes the link (EOF), engine.shutdown is called, or ctx is cancelled.
+func (s *Service) Serve(ctx context.Context, rw io.ReadWriteCloser) error {
+	ctx, cancel := context.WithCancel(ctx)
+	s.shutdown = cancel
+	defer cancel()
+	defer s.cleanup()
+
+	ownerDone := make(chan struct{})
+	go func() {
+		defer close(ownerDone)
+		s.ownerLoop(ctx)
+	}()
+
+	srv := &uilink.Server{
+		Name:     "chromiumgo",
+		Version:  EngineVersion,
+		Notices:  s.notices,
+		Handlers: s.handlers(),
+	}
+	err := srv.Serve(ctx, rw)
+	cancel()
+	<-ownerDone
+	return err
+}
+
+func (s *Service) cleanup() {
+	s.session.Close()
+	if s.ownDir && s.frameDir != "" {
+		_ = os.RemoveAll(s.frameDir)
+	}
+}
+
+// do runs fn synchronously on the session owner goroutine.
+func (s *Service) do(ctx context.Context, fn func()) error {
+	done := make(chan struct{})
+	wrapped := func() {
+		defer close(done)
+		fn()
+	}
+	select {
+	case s.ops <- wrapped:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) ownerLoop(ctx context.Context) {
+	// Emit initial state & frame right after startup (queued until UI reads).
+	s.flushNotices()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case fn := <-s.ops:
+			fn()
+		case r := <-s.session.Loads():
+			s.session.Finish(r)
+		}
+		// Coalesce bursts of queued input or load completions before rendering.
+	drain:
+		for {
+			select {
+			case fn := <-s.ops:
+				fn()
+			case r := <-s.session.Loads():
+				s.session.Finish(r)
+			default:
+				break drain
+			}
+		}
+		s.flushNotices()
+	}
+}
+
+func (s *Service) flushNotices() {
+	if s.session.DirtyState() {
+		snap := s.session.Snapshot()
+		s.emitLatest(uilink.Notice{Method: NoticeState, Params: snap})
+	}
+	if s.session.DirtyFrame() {
+		img := s.session.PageFrame()
+		s.frameSeq++
+		slot := s.frameSeq % 2
+		path := filepath.Join(s.frameDir, fmt.Sprintf("frame-%d.rgba", slot))
+		if err := os.WriteFile(path, img.Pix, 0o600); err == nil {
+			activeID := 0
+			if t := s.session.ActiveTab(); t != nil {
+				activeID = t.ID
+			}
+			b := img.Bounds()
+			s.emitLatest(uilink.Notice{
+				Method: NoticeFrame,
+				Params: FrameNotice{
+					Seq:    s.frameSeq,
+					TabID:  activeID,
+					Width:  b.Dx(),
+					Height: b.Dy(),
+					Stride: img.Stride,
+					Scale:  s.session.Snapshot().Scale,
+					Format: "rgba8",
+					Path:   path,
+				},
+			})
+		}
+	}
+}
+
+// emitLatest pushes a notice without letting a slow UI block the engine loop
+// (Rule 5 of godeep/docs/os/UILink.md: merge/drop stale updates if queue full).
+func (s *Service) emitLatest(n uilink.Notice) {
+	select {
+	case s.notices <- n:
+	default:
+		select {
+		case <-s.notices:
+		default:
+		}
+		select {
+		case s.notices <- n:
+		default:
+		}
+	}
+}
+
+func (s *Service) handlers() map[string]uilink.Handler {
+	return map[string]uilink.Handler{
+		MethodPing: func(context.Context, *uilink.Call) (any, error) {
+			return PingResult{OK: true, Engine: "chromiumgo", Version: EngineVersion}, nil
+		},
+		MethodStateGet: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var snap browser.StateSnapshot
+			if err := s.do(ctx, func() { snap = s.session.Snapshot() }); err != nil {
+				return nil, err
+			}
+			return snap, nil
+		},
+		MethodTabNew: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabNewParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			activate := true
+			if p.Activate != nil {
+				activate = *p.Activate
+			}
+			var id int
+			if err := s.do(ctx, func() { id = s.session.NewTab(p.URL, activate).ID }); err != nil {
+				return nil, err
+			}
+			return TabResult{TabID: id}, nil
+		},
+		MethodTabClose: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var ok bool
+			if err := s.do(ctx, func() {
+				id := p.TabID
+				if id == 0 {
+					if t := s.session.ActiveTab(); t != nil {
+						id = t.ID
+					}
+				}
+				ok = s.session.CloseTab(id)
+			}); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: ok}, nil
+		},
+		MethodTabSelect: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var ok bool
+			if err := s.do(ctx, func() { ok = s.session.SelectTab(p.TabID) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: ok}, nil
+		},
+		MethodTabSelectIndex: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIndexParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var ok bool
+			if err := s.do(ctx, func() { ok = s.session.SelectTabIndex(p.Index) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: ok}, nil
+		},
+		MethodTabNext: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			if err := s.do(ctx, func() { s.session.NextTab() }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodTabPrev: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			if err := s.do(ctx, func() { s.session.PrevTab() }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodNavGo: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p NavParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.NavigateTab(p.TabID, p.Input) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodNavBack: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Back(p.TabID) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodNavForward: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Forward(p.TabID) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodNavReload: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Reload(p.TabID) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodNavStop: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p TabIDParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Stop(p.TabID) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodOmniboxSuggest: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p SuggestParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var sugs []browser.OmniboxSuggestion
+			if err := s.do(ctx, func() { sugs = s.session.Suggest(p.Query) }); err != nil {
+				return nil, err
+			}
+			return SuggestResult{Suggestions: sugs}, nil
+		},
+		MethodViewportResize: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p ResizeParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Resize(p.Width, p.Height, p.Scale) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodInputClick: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p ClickParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			btn := p.Button
+			if btn == 0 {
+				btn = 1
+			}
+			if err := s.do(ctx, func() { s.session.Click(p.X, p.Y, btn, p.OpenInNewTab) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodInputHover: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p HoverParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var res HoverResult
+			if err := s.do(ctx, func() { res.LinkURL, res.Cursor = s.session.Hover(p.X, p.Y) }); err != nil {
+				return nil, err
+			}
+			return res, nil
+		},
+		MethodInputScroll: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p ScrollParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if err := s.do(ctx, func() { s.session.Scroll(p.DY) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodInputKey: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p KeyParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var r rune
+			if p.Rune != "" {
+				r, _ = utf8.DecodeRuneInString(p.Rune)
+			}
+			k := browser.Key{Rune: r, Name: p.Name, Ctrl: p.Ctrl || p.Meta, Alt: p.Alt, Shift: p.Shift}
+			if err := s.do(ctx, func() { s.session.KeyPress(k) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: true}, nil
+		},
+		MethodFrameSnapshot: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p SnapshotParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			if p.Path == "" {
+				return nil, fmt.Errorf("frame.snapshot: path required")
+			}
+			var res SnapshotResult
+			var writeErr error
+			if err := s.do(ctx, func() {
+				img := s.session.PageFrame()
+				if err := os.MkdirAll(filepath.Dir(p.Path), 0o755); err != nil && filepath.Dir(p.Path) != "." {
+					writeErr = err
+					return
+				}
+				f, err := os.Create(p.Path)
+				if err != nil {
+					writeErr = err
+					return
+				}
+				err = png.Encode(f, img)
+				if cerr := f.Close(); err == nil {
+					err = cerr
+				}
+				if err != nil {
+					writeErr = err
+					return
+				}
+				res = SnapshotResult{Path: p.Path, Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}
+			}); err != nil {
+				return nil, err
+			}
+			if writeErr != nil {
+				return nil, writeErr
+			}
+			return res, nil
+		},
+		MethodEngineShutdown: func(context.Context, *uilink.Call) (any, error) {
+			if s.shutdown != nil {
+				defer s.shutdown()
+			}
+			return OKResult{OK: true}, nil
+		},
+	}
+}

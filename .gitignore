@@ -7,3 +7,5 @@
 *.db-journal
 *.db-wal
 *.db-shm
+mac-app/.build/
+mac-app/build/

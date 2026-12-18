@@ -1,0 +1,6 @@
+#!/bin/sh
+# Builds and launches mac-app/build/ChromiumGo.app on macOS.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+"$here/bin/build"
+open -n "$here/build/ChromiumGo.app" --args "$@"

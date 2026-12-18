@@ -1,0 +1,144 @@
+// Package host wires ChromiumGo's multi-tab browser.Session to a native UI
+// process (macOS Darwin SwiftUI/AppKit) over GoDeep-style AF_UNIX uilink IPC.
+//
+// Following godeep/docs/os/UILink.md Rule 6 ("frames are for control, not bulk"),
+// rendered RGBA viewports are written to a double-buffered file pair in a private
+// per-process temp directory and announced to the native UI via lightweight
+// JSON "frame" notices carrying the path, dimensions, stride, and sequence id.
+package host
+
+import "github.com/darianmavgo/chromiumgo/browser"
+
+// EngineVersion identifies this browser engine build in the UILink handshake.
+const EngineVersion = "0.2.0"
+
+// Method names spoken between the native macOS UI and the Go engine process.
+const (
+	MethodPing           = "ping"
+	MethodStateGet       = "state.get"
+	MethodTabNew         = "tab.new"
+	MethodTabClose       = "tab.close"
+	MethodTabSelect      = "tab.select"
+	MethodTabSelectIndex = "tab.select_index"
+	MethodTabNext        = "tab.next"
+	MethodTabPrev        = "tab.prev"
+	MethodNavGo          = "nav.go"
+	MethodNavBack        = "nav.back"
+	MethodNavForward     = "nav.forward"
+	MethodNavReload      = "nav.reload"
+	MethodNavStop        = "nav.stop"
+	MethodOmniboxSuggest = "omnibox.suggest"
+	MethodViewportResize = "viewport.resize"
+	MethodInputClick     = "input.click"
+	MethodInputHover     = "input.hover"
+	MethodInputScroll    = "input.scroll"
+	MethodInputKey       = "input.key"
+	MethodFrameSnapshot  = "frame.snapshot"
+	MethodEngineShutdown = "engine.shutdown"
+)
+
+// Unsolicited notice names (id == 0) pushed from the Go engine to the UI.
+const (
+	NoticeState = "state"
+	NoticeFrame = "frame"
+)
+
+type OKResult struct {
+	OK bool `json:"ok"`
+}
+
+type PingResult struct {
+	OK      bool   `json:"ok"`
+	Engine  string `json:"engine"`
+	Version string `json:"version"`
+}
+
+type TabNewParams struct {
+	URL      string `json:"url,omitempty"`
+	Activate *bool  `json:"activate,omitempty"`
+}
+
+type TabResult struct {
+	TabID int `json:"tab_id"`
+}
+
+type TabIDParams struct {
+	TabID int `json:"tab_id,omitempty"`
+}
+
+type TabIndexParams struct {
+	Index int `json:"index"`
+}
+
+type NavParams struct {
+	TabID int    `json:"tab_id,omitempty"`
+	Input string `json:"input"`
+}
+
+type SuggestParams struct {
+	Query string `json:"query"`
+}
+
+type SuggestResult struct {
+	Suggestions []browser.OmniboxSuggestion `json:"suggestions"`
+}
+
+type ResizeParams struct {
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	Scale  float64 `json:"scale"`
+}
+
+type ClickParams struct {
+	X            float64 `json:"x"`
+	Y            float64 `json:"y"`
+	Button       int     `json:"button,omitempty"`
+	OpenInNewTab bool    `json:"open_in_new_tab,omitempty"`
+}
+
+type HoverParams struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type HoverResult struct {
+	LinkURL string `json:"link_url,omitempty"`
+	Cursor  string `json:"cursor"`
+}
+
+type ScrollParams struct {
+	DX float64 `json:"dx,omitempty"`
+	DY float64 `json:"dy"`
+}
+
+type KeyParams struct {
+	Rune  string `json:"rune,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Ctrl  bool   `json:"ctrl,omitempty"`
+	Alt   bool   `json:"alt,omitempty"`
+	Shift bool   `json:"shift,omitempty"`
+	Meta  bool   `json:"meta,omitempty"`
+}
+
+type SnapshotParams struct {
+	Path string `json:"path"`
+}
+
+type SnapshotResult struct {
+	Path   string `json:"path"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+// FrameNotice tells the native macOS UI that a new RGBA viewport frame has
+// been written to Path (one of two alternating slots in a double-buffered pair).
+type FrameNotice struct {
+	Seq    uint64  `json:"seq"`
+	TabID  int     `json:"tab_id"`
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	Stride int     `json:"stride"`
+	Scale  float64 `json:"scale"`
+	Format string  `json:"format"` // "rgba8"
+	Path   string  `json:"path"`
+}

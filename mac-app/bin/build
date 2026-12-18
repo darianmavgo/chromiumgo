@@ -1,0 +1,23 @@
+#!/bin/sh
+# Builds mac-app/build/ChromiumGo.app: native Swift UI (Contents/MacOS/ChromiumGo)
+# bundled with the pure-Go browser engine (Contents/Helpers/chromiumgo-engine).
+# Matches godeep/mac-app/bin/build. Set CONFIG=debug for debug builds.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$here/.." && pwd)
+config=${CONFIG:-release}
+arch=$(uname -m)
+[ "$arch" = x86_64 ] && goarch=amd64 || goarch=arm64
+
+(cd "$repo" && CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -trimpath -o "bin/darwin-$goarch/chromiumgo-engine" ./cmd/chromiumgo-engine)
+(cd "$here" && swift build -c "$config" --product ChromiumGo)
+
+app="$here/build/ChromiumGo.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"
+cp "$here/.build/$config/ChromiumGo" "$app/Contents/MacOS/ChromiumGo"
+# Helpers, not MacOS: on case-insensitive APFS, MacOS/chromiumgo collides with MacOS/ChromiumGo.
+cp "$repo/bin/darwin-$goarch/chromiumgo-engine" "$app/Contents/Helpers/chromiumgo-engine"
+codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
+echo "built $app"

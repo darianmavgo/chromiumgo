@@ -1,0 +1,99 @@
+package browser
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+func settleSession(t *testing.T, s *Session) {
+	t.Helper()
+	select {
+	case r := <-s.Loads():
+		s.Finish(r)
+	case <-time.After(10 * time.Second):
+		t.Fatal("session load did not finish")
+	}
+}
+
+func TestResolveOmnibox(t *testing.T) {
+	cases := []struct {
+		in       string
+		wantURL  string
+		isSearch bool
+	}{
+		{"", URLNewTab, false},
+		{"https://example.com", "https://example.com", false},
+		{"example.com", "https://example.com", false},
+		{"meet.google.com/abc-defg-hij", "https://meet.google.com/abc-defg-hij", false},
+		{"localhost:8080/app", "http://localhost:8080/app", false},
+		{"chromiumgo://history", "chromiumgo://history", false},
+		{"how fast is chrome", "https://duckduckgo.com/html/?q=how+fast+is+chrome", true},
+		{"golang", "https://duckduckgo.com/html/?q=golang", true},
+	}
+	for _, tc := range cases {
+		got, search := ResolveOmnibox(tc.in, "")
+		if got != tc.wantURL || search != tc.isSearch {
+			t.Errorf("ResolveOmnibox(%q) = (%q, %v), want (%q, %v)", tc.in, got, search, tc.wantURL, tc.isSearch)
+		}
+	}
+}
+
+func TestSessionMultiTabAndOmnibox(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	one, two := site(t)
+
+	s := NewSession(ctx, nil, nil, 800, 600, 2)
+	defer s.Close()
+
+	t1 := s.NewTab(one, true)
+	settleSession(t, s)
+	if s.ActiveTab().ID != t1.ID || t1.title() != "One" {
+		t.Fatalf("tab1 title=%q url=%q", t1.title(), t1.url())
+	}
+
+	// Open a second tab in background, then switch to it.
+	t2 := s.NewTab(two, false)
+	settleSession(t, s)
+	if s.ActiveTab().ID != t1.ID {
+		t.Fatalf("background tab should not steal focus")
+	}
+	if !s.SelectTab(t2.ID) || s.ActiveTab().ID != t2.ID || t2.title() != "Two" {
+		t.Fatalf("failed to select tab2")
+	}
+
+	// Omnibox suggestions should include history + open tab switch + search.
+	sugs := s.Suggest("One")
+	var foundTab, foundSearch bool
+	for _, sg := range sugs {
+		if sg.Kind == "tab" && sg.TabID == t1.ID {
+			foundTab = true
+		}
+		if sg.Kind == "search" {
+			foundSearch = true
+		}
+	}
+	if !foundTab || !foundSearch {
+		t.Fatalf("expected tab & search suggestions, got %+v", sugs)
+	}
+
+	// PageFrame should match device pixel dimensions (1600x1200 at scale 2).
+	img := s.PageFrame()
+	if img.Bounds().Dx() != 1600 || img.Bounds().Dy() != 1200 {
+		t.Fatalf("PageFrame bounds = %v, want 1600x1200", img.Bounds())
+	}
+
+	// Closing active tab switches back to tab 1; closing last tab opens New Tab.
+	s.CloseTab(t2.ID)
+	if s.ActiveTab().ID != t1.ID {
+		t.Fatalf("expected active tab1 after closing tab2")
+	}
+	s.CloseTab(t1.ID)
+	settleSession(t, s)
+	snap := s.Snapshot()
+	if len(snap.Tabs) != 1 || snap.Tabs[0].URL != URLNewTab || !strings.Contains(snap.Tabs[0].Title, "New Tab") {
+		t.Fatalf("expected fresh New Tab after closing last tab, got %+v", snap.Tabs)
+	}
+}

@@ -1,0 +1,302 @@
+import AppKit
+import ChromiumGoKit
+import SwiftUI
+
+struct BrowserWindowView: View {
+    @Bindable var store: BrowserStore
+    @FocusState private var omniboxFocused: Bool
+    @State private var selectedSuggestion: Int = -1
+
+    var body: some View {
+        VStack(spacing: 0) {
+            tabBar
+            Divider()
+            toolbar
+            Divider()
+            ZStack(alignment: .topLeading) {
+                PageViewportView(store: store)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if omniboxFocused && !store.suggestions.isEmpty {
+                    omniboxSuggestionsOverlay
+                        .padding(.horizontal, 92)
+                        .padding(.top, 4)
+                }
+
+                if let err = store.errorBanner {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.yellow)
+                        Text(err)
+                            .font(.callout)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(.ultraThickMaterial)
+                }
+
+                if !store.hoverURL.isEmpty {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Text(store.hoverURL)
+                                .font(.system(size: 11, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                                .shadow(radius: 2)
+                                .padding(8)
+                            Spacer()
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .onChange(of: store.focusOmniboxSignal) { _, _ in
+            omniboxFocused = true
+            selectedSuggestion = -1
+        }
+        .onChange(of: omniboxFocused) { _, focused in
+            store.isEditingOmnibox = focused
+            if focused {
+                store.updateSuggestions(query: store.omniboxText)
+            } else {
+                store.suggestions = []
+                selectedSuggestion = -1
+                if let active = store.activeTab {
+                    store.omniboxText = active.url
+                }
+            }
+        }
+    }
+
+    // MARK: - Native macOS Tab Strip
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(store.tabs) { tab in
+                        tabItem(tab)
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+            Button {
+                store.newTab()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help("New Tab (⌘T)")
+            .padding(.trailing, 8)
+        }
+        .frame(height: 36)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func tabItem(_ tab: TabInfo) -> some View {
+        let active = tab.id == store.activeTabID
+        return HStack(spacing: 6) {
+            if tab.loading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 12, height: 12)
+            } else {
+                Image(systemName: tabIcon(for: tab.url))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Text(tab.title.isEmpty ? "New Tab" : tab.title)
+                .font(.system(size: 12, weight: active ? .medium : .regular))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 160, alignment: .leading)
+            Button {
+                store.closeTab(id: tab.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+            }
+            .buttonStyle(.plain)
+            .help("Close Tab (⌘W)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                .shadow(color: active ? .black.opacity(0.08) : .clear, radius: 1, y: 1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(active ? Color.primary.opacity(0.12) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            store.selectTab(id: tab.id)
+        }
+    }
+
+    // MARK: - Toolbar & Omnibox
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            Button { store.back() } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!(store.activeTab?.canGoBack ?? false))
+            .help("Back (⌘[)")
+
+            Button { store.forward() } label: {
+                Image(systemName: "chevron.right")
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!(store.activeTab?.canGoForward ?? false))
+            .help("Forward (⌘])")
+
+            Button { store.reloadOrStop() } label: {
+                Image(systemName: store.activeTab?.loading == true ? "xmark" : "arrow.clockwise")
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help(store.activeTab?.loading == true ? "Stop" : "Reload (⌘R)")
+
+            // Omnibox
+            HStack(spacing: 6) {
+                Image(systemName: omniboxBadge(for: store.omniboxText))
+                    .font(.system(size: 11))
+                    .foregroundStyle(store.omniboxText.hasPrefix("https://") ? .green : .secondary)
+
+                TextField("Search or enter website name", text: $store.omniboxText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($omniboxFocused)
+                    .onChange(of: store.omniboxText) { _, newValue in
+                        if omniboxFocused {
+                            selectedSuggestion = -1
+                            store.updateSuggestions(query: newValue)
+                        }
+                    }
+                    .onSubmit {
+                        if selectedSuggestion >= 0 && selectedSuggestion < store.suggestions.count {
+                            store.acceptSuggestion(store.suggestions[selectedSuggestion])
+                        } else {
+                            store.submitOmnibox()
+                        }
+                        omniboxFocused = false
+                    }
+                    .onKeyPress(.escape) {
+                        omniboxFocused = false
+                        return .handled
+                    }
+                    .onKeyPress(.downArrow) {
+                        if !store.suggestions.isEmpty {
+                            selectedSuggestion = min(selectedSuggestion + 1, store.suggestions.count - 1)
+                            return .handled
+                        }
+                        return .ignored
+                    }
+                    .onKeyPress(.upArrow) {
+                        if !store.suggestions.isEmpty {
+                            selectedSuggestion = max(selectedSuggestion - 1, -1)
+                            return .handled
+                        }
+                        return .ignored
+                    }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color(nsColor: .textBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(omniboxFocused ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: omniboxFocused ? 2 : 1)
+            )
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private var omniboxSuggestionsOverlay: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(store.suggestions.enumerated()), id: \.element.id) { idx, sug in
+                let highlighted = idx == selectedSuggestion
+                HStack(spacing: 8) {
+                    Image(systemName: suggestionIcon(for: sug.kind))
+                        .font(.system(size: 12))
+                        .foregroundStyle(highlighted ? .white : .secondary)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(sug.title)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(highlighted ? .white : .primary)
+                            .lineLimit(1)
+                        Text(sug.url)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(highlighted ? .white.opacity(0.85) : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if sug.kind == "tab" {
+                        Text("Switch")
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.2), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(highlighted ? Color.accentColor : Color.clear)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    omniboxFocused = false
+                    store.acceptSuggestion(sug)
+                }
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .frame(maxWidth: 760)
+    }
+
+    private func tabIcon(for url: String) -> String {
+        if url.hasPrefix("chromiumgo://") { return "sparkles" }
+        if url.hasPrefix("https://") { return "globe" }
+        if url.hasPrefix("file://") { return "doc" }
+        return "network"
+    }
+
+    private func omniboxBadge(for text: String) -> String {
+        if text.hasPrefix("https://") { return "lock.fill" }
+        if text.hasPrefix("chromiumgo://") { return "sparkles" }
+        return "magnifyingglass"
+    }
+
+    private func suggestionIcon(for kind: String) -> String {
+        switch kind {
+        case "search": return "magnifyingglass"
+        case "tab": return "macwindow"
+        case "history": return "clock"
+        case "builtin": return "sparkles"
+        default: return "globe"
+        }
+    }
+}
