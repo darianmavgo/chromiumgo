@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -194,6 +195,12 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 		}
 		if (n.Tag == "input" || n.Tag == "textarea") && st.Display == "inline-block" && st.FlexGrow == 0 && contentW > 220 {
 			contentW = 220
+		} else if n.Tag == "button" && st.Display == "inline-block" {
+			intr := e.intrinsicBorderBoxWidth(n, cbW) - pad[1] - pad[3] - bw[1] - bw[3]
+			if intr > 0 && intr < contentW {
+				contentW = intr
+			}
+			widthSet = true
 		}
 	}
 	// Apply min-width / max-width constraints.
@@ -303,6 +310,14 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 					if child == nil {
 						continue
 					}
+					if child.Style != nil && child.Style.Display == "inline-block" && child.W < contentW {
+						switch st.TextAlign {
+						case "right":
+							shiftBox(child, contentW-child.W, 0)
+						case "center":
+							shiftBox(child, (contentW-child.W)/2, 0)
+						}
+					}
 					b.Children = append(b.Children, child)
 					cy += child.Margin[0] + child.H + child.Margin[2]
 					continue
@@ -336,6 +351,12 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 		}
 	}
 	if heightSet && specH > contentH {
+		if n.Tag == "button" && len(b.Lines) > 0 {
+			dy := (specH - contentH) / 2
+			for i := range b.Lines {
+				b.Lines[i].Y += dy
+			}
+		}
 		contentH = specH
 	}
 	if st.MaxHeight.Unit != css.UnitAuto {
@@ -370,6 +391,7 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 			}
 		}
 	}
+	sortChildrenPaintOrder(b, n)
 
 	if st.Position == "relative" {
 		dx, dy := 0.0, 0.0
@@ -396,6 +418,87 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 		}
 	}
 	return b
+}
+
+// sortChildrenPaintOrder orders b.Children in CSS 2.1 Appendix E painting order
+// so forward painting and reverse HitTest respect z-index and DOM order even
+// when absolute/fixed boxes are laid out in the second pass.
+func sortChildrenPaintOrder(b *Box, parent *dom.Node) {
+	if b == nil || len(b.Children) <= 1 {
+		return
+	}
+	needsSort := false
+	for _, c := range b.Children {
+		if c != nil && c.Style != nil && (c.Style.Position != "" && c.Style.Position != "static" || c.Style.HasZIndex) {
+			needsSort = true
+			break
+		}
+	}
+	if !needsSort {
+		return
+	}
+	domIdx := make(map[*dom.Node]int, len(parent.Children))
+	if parent != nil {
+		for i, ch := range parent.Children {
+			domIdx[ch] = i
+		}
+	}
+	type key struct {
+		tier  int
+		z     int
+		order int
+	}
+	keys := make([]key, len(b.Children))
+	for i, c := range b.Children {
+		ord := i
+		if c != nil && c.Node != nil {
+			if idx, ok := domIdx[c.Node]; ok {
+				ord = idx
+			}
+		} else if c != nil && len(c.Lines) > 0 && len(c.Lines[0].Runs) > 0 {
+			for cur := c.Lines[0].Runs[0].Node; cur != nil && cur != parent; cur = cur.Parent {
+				if idx, ok := domIdx[cur]; ok {
+					ord = idx
+					break
+				}
+			}
+		}
+		k := key{tier: 1, order: ord}
+		if c != nil && c.Style != nil {
+			pos := c.Style.Position != "" && c.Style.Position != "static"
+			if pos {
+				if c.Style.HasZIndex && c.Style.ZIndex < 0 {
+					k.tier = 0
+					k.z = c.Style.ZIndex
+				} else if c.Style.HasZIndex && c.Style.ZIndex > 0 {
+					k.tier = 3
+					k.z = c.Style.ZIndex
+				} else {
+					k.tier = 2
+				}
+			}
+		}
+		keys[i] = k
+	}
+	idx := make([]int, len(b.Children))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool {
+		a, d := keys[idx[i]], keys[idx[j]]
+		if a.tier != d.tier {
+			return a.tier < d.tier
+		}
+		if a.z != d.z {
+			return a.z < d.z
+		}
+		return a.order < d.order
+	})
+	ordered := make([]*Box, len(b.Children))
+	for i, orig := range idx {
+		ordered[i] = b.Children[orig]
+	}
+	b.Children = ordered
 }
 
 func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW float64) float64 {
@@ -1343,7 +1446,7 @@ func (e *engine) isBlock(n *dom.Node) bool {
 	if st.Position == "absolute" || st.Position == "fixed" {
 		return true
 	}
-	if n.Tag == "input" || n.Tag == "textarea" {
+	if n.Tag == "input" || n.Tag == "textarea" || n.Tag == "button" {
 		return true
 	}
 	switch st.Display {

@@ -37,6 +37,8 @@ type Style struct {
 
 	BoxSizing string // content-box or border-box
 	Position  string // static, relative, absolute, fixed
+	ZIndex    int
+	HasZIndex bool
 	Top       Length
 	Right     Length
 	Bottom    Length
@@ -531,6 +533,16 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			case "static", "relative", "absolute", "fixed", "sticky":
 				st.Position = p
 			}
+		}
+	}
+	if has(propZIndex) {
+		w := wins[propZIndex]
+		if !w.parsed.hasVar && w.parsed.numOK {
+			st.ZIndex = int(w.parsed.numVal)
+			st.HasZIndex = true
+		} else if zi, err := strconv.Atoi(strings.TrimSpace(strVal(propZIndex))); err == nil {
+			st.ZIndex = zi
+			st.HasZIndex = true
 		}
 	}
 	if has(propTop) {

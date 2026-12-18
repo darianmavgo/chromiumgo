@@ -685,7 +685,7 @@ func (s *Session) Hover(cssX, cssY float64) (linkURL, cursor string) {
 				linkURL = u
 				cursor = "pointer"
 			}
-		} else if el := closestInteractive(n); el != nil {
+		} else if el := closestInteractive(t.Page.Doc, n); el != nil {
 			switch el.Tag {
 			case "button":
 				cursor = "pointer"
@@ -706,12 +706,30 @@ func (s *Session) Hover(cssX, cssY float64) (linkURL, cursor string) {
 	return linkURL, cursor
 }
 
-func closestInteractive(n *dom.Node) *dom.Node {
-	for ; n != nil; n = n.Parent {
-		if n.Type == dom.TypeElement {
-			switch n.Tag {
+func closestInteractive(doc, n *dom.Node) *dom.Node {
+	for cur := n; cur != nil; cur = cur.Parent {
+		if cur.Type == dom.TypeElement {
+			switch cur.Tag {
 			case "button", "input", "textarea", "select":
-				return n
+				return cur
+			case "label":
+				if forID := strings.TrimSpace(cur.Get("for")); forID != "" && doc != nil {
+					if target := doc.ByID(forID); target != nil {
+						return target
+					}
+				}
+				var nested *dom.Node
+				cur.Walk(func(ch *dom.Node) {
+					if nested != nil || ch.Type != dom.TypeElement {
+						return
+					}
+					if ch.Tag == "textarea" || ch.Tag == "select" || (ch.Tag == "input" && !strings.EqualFold(ch.Get("type"), "hidden")) {
+						nested = ch
+					}
+				})
+				if nested != nil {
+					return nested
+				}
 			}
 		}
 	}
@@ -784,7 +802,7 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 		s.setFocus(t, nil)
 		return
 	}
-	inter := closestInteractive(n)
+	inter := closestInteractive(t.Page.Doc, n)
 	if inter != nil && (inter.Tag == "input" || inter.Tag == "textarea") {
 		s.setFocus(t, inter)
 		// Toggle checkbox checked state on click.
@@ -804,6 +822,7 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 		s.setFocus(t, nil)
 	}
 	// Dispatch click JS event if the page has a live JS runtime.
+	clickPrevented := false
 	if t.Page.Runtime != nil && t.Page.JSDOM != nil {
 		el := n
 		if el.Type != dom.TypeElement {
@@ -813,15 +832,52 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 			id := t.Page.JSDOM.ID(el)
 			_ = t.Page.Eval(fmt.Sprintf(`(function(){
 				const el = __wrap(%d);
+				globalThis.__lastClickDefaultPrevented = false;
 				if (!el) return;
 				const opts = { bubbles: true, cancelable: true, composed: true, clientX: %g, clientY: %g, button: 0, buttons: 1 };
 				el.dispatchEvent(new PointerEvent("pointerdown", opts));
 				el.dispatchEvent(new MouseEvent("mousedown", opts));
 				el.dispatchEvent(new PointerEvent("pointerup", Object.assign({}, opts, { buttons: 0 })));
 				el.dispatchEvent(new MouseEvent("mouseup", Object.assign({}, opts, { buttons: 0 })));
-				el.dispatchEvent(new MouseEvent("click", Object.assign({}, opts, { buttons: 0, detail: 1 })));
+				const cev = new MouseEvent("click", Object.assign({}, opts, { buttons: 0, detail: 1 }));
+				el.dispatchEvent(cev);
+				globalThis.__lastClickDefaultPrevented = !!cev.defaultPrevented;
 			})();`, id, cssX, cssY), "click")
+			if v, err := t.Page.Runtime.VM().Eval(`Boolean(globalThis.__lastClickDefaultPrevented)`, 0); err == nil {
+				if p, ok := v.(bool); ok && p {
+					clickPrevented = true
+				}
+			}
 			s.refreshTabLayout(t)
+		}
+	}
+
+	// Clicking a submit button (<button>, <button type="submit">, <input type="submit">)
+	// inside a <form> dispatches submit and submits the form with the button's name=value.
+	if !clickPrevented && inter != nil && isSubmitControl(inter) {
+		if form := closestForm(inter); form != nil {
+			shouldSubmit := true
+			if t.Page.Runtime != nil && t.Page.JSDOM != nil {
+				fid := t.Page.JSDOM.ID(form)
+				_ = t.Page.Eval(fmt.Sprintf(`(function(){
+					const f = __wrap(%d);
+					globalThis.__lastSubmitDefaultPrevented = false;
+					if (!f) return;
+					const ev = new Event("submit", { bubbles: true, cancelable: true });
+					f.dispatchEvent(ev);
+					globalThis.__lastSubmitDefaultPrevented = !!ev.defaultPrevented;
+				})();`, fid), "submit")
+				if v, err := t.Page.Runtime.VM().Eval(`Boolean(globalThis.__lastSubmitDefaultPrevented)`, 0); err == nil {
+					if p, ok := v.(bool); ok && p {
+						shouldSubmit = false
+					}
+				}
+				s.refreshTabLayout(t)
+			}
+			if shouldSubmit {
+				s.submitNativeForm(t, form, inter)
+				return
+			}
 		}
 	}
 
@@ -868,6 +924,33 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 	}
 }
 
+func isSubmitControl(n *dom.Node) bool {
+	if n == nil || n.Type != dom.TypeElement || n.HasAttr("disabled") {
+		return false
+	}
+	t := strings.ToLower(strings.TrimSpace(n.Get("type")))
+	switch n.Tag {
+	case "button":
+		return t == "" || t == "submit"
+	case "input":
+		return t == "submit" || t == "image"
+	}
+	return false
+}
+
+func defaultSubmitControl(form *dom.Node) *dom.Node {
+	if form == nil {
+		return nil
+	}
+	var found *dom.Node
+	form.Walk(func(n *dom.Node) {
+		if found == nil && isSubmitControl(n) {
+			found = n
+		}
+	})
+	return found
+}
+
 // Paste inserts clipboard text into the active tab's focused input/textarea
 // and dispatches a JS input event.
 func (s *Session) Paste(text string) {
@@ -891,13 +974,14 @@ func (s *Session) Paste(text string) {
 	s.refreshTabLayout(t)
 }
 
-func (s *Session) submitNativeForm(t *Tab, form *dom.Node) {
+func (s *Session) submitNativeForm(t *Tab, form, submitter *dom.Node) {
 	if t == nil || t.Page == nil || form == nil {
 		return
 	}
+	curURL := t.url()
 	action := strings.TrimSpace(form.Get("action"))
 	if action == "" {
-		action = t.url()
+		action = curURL
 	}
 	targetURL, err := t.Page.Resolve(action)
 	if err != nil {
@@ -905,19 +989,58 @@ func (s *Session) submitNativeForm(t *Tab, form *dom.Node) {
 	}
 	vals := url.Values{}
 	form.Walk(func(n *dom.Node) {
-		if n.Type != dom.TypeElement || (n.Tag != "input" && n.Tag != "textarea") {
+		if n.Type != dom.TypeElement || n.HasAttr("disabled") {
+			return
+		}
+		if n.Tag == "select" {
+			name := n.Get("name")
+			if name == "" {
+				return
+			}
+			var selVal string
+			var hasFirst bool
+			n.Walk(func(opt *dom.Node) {
+				if opt.Type != dom.TypeElement || opt.Tag != "option" {
+					return
+				}
+				v := opt.Get("value")
+				if !opt.HasAttr("value") {
+					v = strings.TrimSpace(opt.TextContent())
+				}
+				if !hasFirst {
+					selVal = v
+					hasFirst = true
+				}
+				if opt.HasAttr("selected") {
+					selVal = v
+				}
+			})
+			if hasFirst {
+				vals.Add(name, selVal)
+			}
+			return
+		}
+		if n.Tag != "input" && n.Tag != "textarea" {
 			return
 		}
 		name := n.Get("name")
-		if name == "" || n.HasAttr("disabled") {
+		if name == "" {
 			return
 		}
 		inType := strings.ToLower(strings.TrimSpace(n.Get("type")))
+		if inType == "submit" || inType == "button" || inType == "reset" || inType == "image" {
+			return
+		}
 		if (inType == "checkbox" || inType == "radio") && !n.HasAttr("checked") {
 			return
 		}
 		vals.Add(name, n.Get("value"))
 	})
+	if submitter != nil && !submitter.HasAttr("disabled") {
+		if sname := submitter.Get("name"); sname != "" {
+			vals.Add(sname, submitter.Get("value"))
+		}
+	}
 	if strings.EqualFold(strings.TrimSpace(form.Get("method")), "post") {
 		// Perform POST navigation via Fetcher.Do in background and install resulting page.
 		s.stopTab(t)
@@ -935,6 +1058,12 @@ func (s *Session) submitNativeForm(t *Tab, form *dom.Node) {
 			r := TabLoadResult{TabID: t.ID, Gen: gen, Kind: loadNew, Request: targetURL, Width: width}
 			hdr := make(map[string][]string)
 			hdr["Content-Type"] = []string{"application/x-www-form-urlencoded"}
+			if curURL != "" {
+				hdr["Referer"] = []string{curURL}
+				if cu, err := url.Parse(curURL); err == nil && cu.Scheme != "" && cu.Host != "" {
+					hdr["Origin"] = []string{cu.Scheme + "://" + cu.Host}
+				}
+			}
 			res, err := f.Do(ctx, fetch.Request{Method: "POST", URL: targetURL, Header: hdr, Body: body})
 			if err != nil && (res == nil || len(res.Body) == 0) {
 				r.Err = err
@@ -1032,8 +1161,8 @@ func (s *Session) KeyPress(k Key) {
 				}
 				s.refreshTabLayout(t)
 			}
-			if shouldSubmit && form != nil && strings.TrimSpace(form.Get("action")) != "" {
-				s.submitNativeForm(t, form)
+			if shouldSubmit && form != nil && (strings.TrimSpace(form.Get("action")) != "" || strings.EqualFold(strings.TrimSpace(form.Get("method")), "post")) {
+				s.submitNativeForm(t, form, defaultSubmitControl(form))
 			}
 			return
 		}

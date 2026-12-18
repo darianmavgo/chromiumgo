@@ -24,6 +24,7 @@ const (
 	propDisplay
 	propBoxSizing
 	propPosition
+	propZIndex
 	propTop
 	propRight
 	propBottom
@@ -85,6 +86,7 @@ var propByName = map[string]propID{
 	"display":               propDisplay,
 	"box-sizing":            propBoxSizing,
 	"position":              propPosition,
+	"z-index":               propZIndex,
 	"top":                   propTop,
 	"right":                 propRight,
 	"bottom":                propBottom,
@@ -190,6 +192,10 @@ func preparseDecl(prop, val string) declParsed {
 		switch p := strings.ToLower(strings.TrimSpace(val)); p {
 		case "static", "relative", "absolute", "fixed", "sticky":
 			dp.strVal = p
+		}
+	case propZIndex:
+		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
+			dp.numVal, dp.numOK = float64(n), true
 		}
 	case propFlexDirection:
 		switch d := strings.ToLower(strings.TrimSpace(val)); d {

@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -292,6 +293,86 @@ func TestSessionGA3AsyncFetchAndLocationNav(t *testing.T) {
 	settleSession(t, s)
 	if tab.title() != "Welcome Account" {
 		t.Fatalf("expected location.href navigation to Welcome Account, got title=%q url=%q", tab.title(), tab.url())
+	}
+}
+
+func TestSessionGoogleSignInFlowPaintOrderLabelAndSubmitButton(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var gotBody, gotOrigin, gotReferer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/v3/signin" && r.Method == "POST" {
+			b, _ := io.ReadAll(r.Body)
+			gotBody = string(b)
+			gotOrigin = r.Header.Get("Origin")
+			gotReferer = r.Header.Get("Referer")
+			_, _ = w.Write([]byte(`<!doctype html><title>2-Step Verification</title><body><h1>Enter password</h1></body>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<!doctype html>
+		<style>
+			.wrap { position: relative; min-height: 600px; }
+			.backdrop { position: absolute; inset: 0; background: #fff; }
+			.card { position: relative; width: 450px; margin: 0 auto; background: #fff; }
+			.field { display: flex; position: relative; height: 56px; }
+			.overlay { position: absolute; inset: 0; }
+			#identifierNext { display: inline-block; background: #1a73e8; color: #fff; height: 36px; padding: 0 24px; }
+		</style>
+		<body style="margin:0"><div class="wrap">
+			<div class="backdrop"></div>
+			<div class="card">
+				<form method="POST" action="/v3/signin">
+					<label class="field">
+						<input id="identifierId" name="identifier" type="text" style="width:370px;height:56px">
+						<div class="overlay">Email or phone</div>
+					</label>
+					<input type="hidden" name="usi" value="tok123">
+					<button id="identifierNext" name="action" value="1">Next</button>
+				</form>
+			</div>
+		</div></body>`))
+	}))
+	defer srv.Close()
+
+	s := NewSession(ctx, nil, nil, 1024, 700, 1)
+	defer s.Close()
+	tab := s.NewTab(srv.URL, true)
+	settleSession(t, s)
+
+	// Clicking inside the label overlay must NOT be blocked by .backdrop and MUST focus #identifierId.
+	idBox := tab.Box.ByID("identifierId")
+	if idBox == nil {
+		t.Fatal("missing #identifierId box")
+	}
+	s.Click(idBox.X+20, idBox.Y+20, 1, false)
+	if tab.Focused == nil || tab.Focused.Get("id") != "identifierId" {
+		t.Fatalf("expected #identifierId focused via <label> click, got %v", tab.Focused)
+	}
+	s.Paste("user@gmail.com")
+
+	// Clicking <button id="identifierNext" name="action" value="1"> submits the form with action=1.
+	nextBox := tab.Box.ByID("identifierNext")
+	if nextBox == nil {
+		t.Fatal("missing #identifierNext box")
+	}
+	if nextBox.H < 30 {
+		t.Fatalf("expected #identifierNext button height >= 30, got %.1f", nextBox.H)
+	}
+	s.Click(nextBox.X+10, nextBox.Y+10, 1, false)
+	settleSession(t, s)
+
+	if tab.title() != "2-Step Verification" {
+		t.Fatalf("expected title '2-Step Verification', got %q (url=%q)", tab.title(), tab.url())
+	}
+	for _, want := range []string{"identifier=user%40gmail.com", "usi=tok123", "action=1"} {
+		if !strings.Contains(gotBody, want) {
+			t.Fatalf("POST body %q missing %q", gotBody, want)
+		}
+	}
+	if gotOrigin != srv.URL || gotReferer == "" {
+		t.Fatalf("expected Origin=%q and non-empty Referer, got Origin=%q Referer=%q", srv.URL, gotOrigin, gotReferer)
 	}
 }
 
