@@ -1256,7 +1256,8 @@ func (e *engine) intrinsicBorderBoxWidthUncached(n *dom.Node, cbW float64) float
 		return total
 	}
 
-	if st.Width.Unit != css.UnitAuto {
+	// Per CSS Sizing L3, percentage widths behave as auto during intrinsic sizing.
+	if st.Width.Unit != css.UnitAuto && st.Width.Unit != css.UnitPercent {
 		if w, ok := css.Resolve(st.Width, st.FontSize, cbW); ok {
 			if st.BoxSizing != "border-box" {
 				w += chrome
