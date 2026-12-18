@@ -338,6 +338,7 @@ func (p *Page) Eval(src, name string) error {
 	if err != nil {
 		p.JSErrors = append(p.JSErrors, err)
 	}
+	p.FlushCanvases()
 	if p.stylesDirty {
 		p.RefreshStyles()
 	}
@@ -375,9 +376,39 @@ func (p *Page) RefreshStyles() {
 		p.ruleSet = css.NewRuleSet(rules)
 		p.sheetsDirty = false
 	}
-	p.Styles = p.ruleSet.Apply(p.Doc)
+	prevStyles := p.Styles
+	newStyles := p.ruleSet.Apply(p.Doc)
+	p.Styles = newStyles
 	p.stylesDirty = false
+	if !p.boxDirty && p.lastBox != nil && prevStyles != nil && len(newStyles) == len(prevStyles) {
+		layoutChanged := false
+		for n, ns := range newStyles {
+			if !ns.LayoutEqual(prevStyles[n]) {
+				layoutChanged = true
+				break
+			}
+		}
+		if !layoutChanged {
+			// Paint-only style change (e.g. background/color/opacity): update Box.Style pointers in place and skip relayout.
+			rebindBoxStyles(p.lastBox, newStyles)
+			return
+		}
+	}
 	p.boxDirty = true
+}
+
+func rebindBoxStyles(b *layout.Box, styles map[*dom.Node]*css.Style) {
+	if b == nil {
+		return
+	}
+	if b.Node != nil {
+		if st := styles[b.Node]; st != nil {
+			b.Style = st
+		}
+	}
+	for _, c := range b.Children {
+		rebindBoxStyles(c, styles)
+	}
 }
 
 func (p *Page) runDocumentScripts(ctx context.Context, settle time.Duration) error {
@@ -411,6 +442,7 @@ func (p *Page) runDocumentScripts(ctx context.Context, settle time.Duration) err
 		settle = 150 * time.Millisecond
 	}
 	_ = p.Runtime.Settle(ctx, settle, 2*time.Second)
+	p.FlushCanvases()
 	p.JSErrors = append(p.JSErrors[:0], p.Runtime.Errors()...)
 	if p.stylesDirty {
 		p.RefreshStyles()
@@ -606,6 +638,12 @@ func (p *Page) Changed() {
 	p.boxDirty = true
 }
 
+// StyleChanged marks only styles stale (e.g. class/id/style attribute change);
+// RefreshStyles will skip relayout if only paint-only properties changed.
+func (p *Page) StyleChanged() {
+	p.stylesDirty = true
+}
+
 // ---- __host bridge ----------------------------------------------------------
 
 func (p *Page) hostCall(a []any) (any, error) {
@@ -794,6 +832,13 @@ func (p *Page) hostCall(a []any) (any, error) {
 		return nil, nil
 	case "canvas":
 		return p.handleCanvasOp(a[1:]), nil
+	case "canvasBatch":
+		if len(a) >= 3 {
+			if raw, ok := a[2].(string); ok {
+				p.handleCanvasBatch(toIntAny(a[1]), raw)
+			}
+		}
+		return nil, nil
 	case "fetch":
 		if len(a) < 5 {
 			return false, nil
@@ -1199,6 +1244,7 @@ func (p *Page) ConsumeDOMChanged() bool {
 	if p == nil {
 		return false
 	}
+	p.FlushCanvases()
 	changed := p.stylesDirty || p.boxDirty
 	if p.stylesDirty {
 		p.RefreshStyles()
@@ -1275,6 +1321,114 @@ func (p *Page) ctxOrBG() context.Context {
 		return p.ctx
 	}
 	return context.Background()
+}
+
+// FlushCanvases flushes any buffered Canvas 2D draw commands into Page.Replaced.
+func (p *Page) FlushCanvases() {
+	if p != nil && p.Runtime != nil {
+		_, _ = p.Runtime.Call("__flushCanvases")
+	}
+}
+
+func (p *Page) handleCanvasBatch(nodeID int, raw string) {
+	if raw == "" || p.JSDOM == nil {
+		return
+	}
+	n := p.JSDOM.Node(nodeID)
+	if n == nil {
+		return
+	}
+	img, ok := p.Replaced[n].(*image.NRGBA)
+	if !ok || img == nil {
+		w, h := canvasPixels(n)
+		img = image.NewNRGBA(image.Rect(0, 0, w, h))
+		if p.Replaced == nil {
+			p.Replaced = map[*dom.Node]image.Image{}
+		}
+		p.Replaced[n] = img
+		p.boxDirty = true
+	}
+	colCache := make(map[string]color.NRGBA, 16)
+	parseCached := func(s string) color.NRGBA {
+		if c, ok := colCache[s]; ok {
+			return c
+		}
+		c, _, ok := css.ParseColor(s)
+		if !ok {
+			c = color.NRGBA{0, 0, 0, 255}
+		}
+		colCache[s] = c
+		return c
+	}
+	b := img.Bounds()
+	// Zero-split streaming scan over pipe-delimited 7-tuples: op|x|y|w|h|color|alpha
+	pos := 0
+	nextTok := func() (string, bool) {
+		if pos > len(raw) {
+			return "", false
+		}
+		idx := strings.IndexByte(raw[pos:], '|')
+		if idx < 0 {
+			tok := raw[pos:]
+			pos = len(raw) + 1
+			return tok, true
+		}
+		tok := raw[pos : pos+idx]
+		pos += idx + 1
+		return tok, true
+	}
+	for pos <= len(raw) {
+		kTok, ok := nextTok()
+		if !ok || kTok == "" {
+			break
+		}
+		xTok, ok1 := nextTok()
+		yTok, ok2 := nextTok()
+		wTok, ok3 := nextTok()
+		hTok, ok4 := nextTok()
+		colTok, ok5 := nextTok()
+		aTok, ok6 := nextTok()
+		if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6) {
+			break
+		}
+		x, _ := strconv.ParseFloat(xTok, 64)
+		y, _ := strconv.ParseFloat(yTok, 64)
+		w, _ := strconv.ParseFloat(wTok, 64)
+		h, _ := strconv.ParseFloat(hTok, 64)
+		switch kTok {
+		case "1": // fillRect
+			c := parseCached(colTok)
+			alpha, _ := strconv.ParseFloat(aTok, 64)
+			if alpha < 1 {
+				if alpha < 0 {
+					alpha = 0
+				}
+				c.A = uint8(math.Round(float64(c.A) * alpha))
+			}
+			skia.FillRect(img, x, y, w, h, c)
+		case "2": // clearRect
+			x0, y0 := max(int(math.Floor(x)), b.Min.X), max(int(math.Floor(y)), b.Min.Y)
+			x1, y1 := min(int(math.Ceil(x+w)), b.Max.X), min(int(math.Ceil(y+h)), b.Max.Y)
+			if x0 == b.Min.X && y0 == b.Min.Y && x1 == b.Max.X && y1 == b.Max.Y {
+				clear(img.Pix)
+			} else {
+				for yy := y0; yy < y1; yy++ {
+					off := img.PixOffset(x0, yy)
+					clear(img.Pix[off : off+(x1-x0)*4])
+				}
+			}
+		case "3": // strokeRect
+			c := parseCached(colTok)
+			lw, _ := strconv.ParseFloat(aTok, 64)
+			if lw <= 0 {
+				lw = 1
+			}
+			skia.FillRect(img, x, y, w, lw, c)
+			skia.FillRect(img, x, y+h-lw, w, lw, c)
+			skia.FillRect(img, x, y, lw, h, c)
+			skia.FillRect(img, x+w-lw, y, lw, h, c)
+		}
+	}
 }
 
 func (p *Page) handleCanvasOp(args []any) any {

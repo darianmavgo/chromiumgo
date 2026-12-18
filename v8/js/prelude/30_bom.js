@@ -950,30 +950,69 @@
   });
 
   // ---- Canvas 2D Context --------------------------------------------------
+  const __dirtyCanvases = new Set();
   class CanvasRenderingContext2D {
     constructor(canvas) {
       this.canvas = canvas;
-      this.fillStyle = "#000000";
-      this.strokeStyle = "#000000";
+      this._fill = "#000000";
+      this._stroke = "#000000";
       this.lineWidth = 1;
       this.font = "10px sans-serif";
       this.globalAlpha = 1;
       this.textAlign = "start";
       this.textBaseline = "alphabetic";
       this._id = g.__idOf ? g.__idOf(canvas) : 0;
+      this._ops = [];
+      this._dirty = false;
     }
-    fillRect(x, y, w, h) { host("canvas", "fillRect", this._id, Number(x) || 0, Number(y) || 0, Number(w) || 0, Number(h) || 0, String(this.fillStyle), Number(this.globalAlpha)); }
-    clearRect(x, y, w, h) { host("canvas", "clearRect", this._id, Number(x) || 0, Number(y) || 0, Number(w) || 0, Number(h) || 0); }
-    strokeRect(x, y, w, h) { host("canvas", "strokeRect", this._id, Number(x) || 0, Number(y) || 0, Number(w) || 0, Number(h) || 0, String(this.strokeStyle), Number(this.lineWidth)); }
+    get fillStyle() { return this._fill; }
+    set fillStyle(v) { this._fill = typeof v === "string" ? v : String(v); }
+    get strokeStyle() { return this._stroke; }
+    set strokeStyle(v) { this._stroke = typeof v === "string" ? v : String(v); }
+    _flush() {
+      if (!this._dirty || this._ops.length === 0) { this._dirty = false; return; }
+      const payload = this._ops.join("|");
+      this._ops.length = 0;
+      this._dirty = false;
+      __dirtyCanvases.delete(this);
+      host("canvasBatch", this._id, payload);
+    }
+    fillRect(x, y, w, h) {
+      const ops = this._ops;
+      const n = ops.length;
+      ops[n] = 1; ops[n + 1] = x; ops[n + 2] = y; ops[n + 3] = w; ops[n + 4] = h; ops[n + 5] = this._fill; ops[n + 6] = this.globalAlpha;
+      if (!this._dirty) { this._dirty = true; __dirtyCanvases.add(this); }
+      if (n >= 28000) this._flush();
+    }
+    clearRect(x, y, w, h) {
+      if (x <= 0 && y <= 0 && w >= (this.canvas.width || 300) && h >= (this.canvas.height || 150)) {
+        this._ops.length = 0;
+      }
+      const ops = this._ops;
+      const n = ops.length;
+      ops[n] = 2; ops[n + 1] = x; ops[n + 2] = y; ops[n + 3] = w; ops[n + 4] = h; ops[n + 5] = ""; ops[n + 6] = 1;
+      if (!this._dirty) { this._dirty = true; __dirtyCanvases.add(this); }
+    }
+    strokeRect(x, y, w, h) {
+      const ops = this._ops;
+      const n = ops.length;
+      ops[n] = 3; ops[n + 1] = x; ops[n + 2] = y; ops[n + 3] = w; ops[n + 4] = h; ops[n + 5] = this._stroke; ops[n + 6] = this.lineWidth;
+      if (!this._dirty) { this._dirty = true; __dirtyCanvases.add(this); }
+      if (n >= 28000) this._flush();
+    }
     fillText() {} strokeText() {}
     measureText(s) { return { width: String(s).length * 7 }; }
     beginPath() {} closePath() {} moveTo() {} lineTo() {} arc() {} rect() {} fill() {} stroke() {} clip() {}
     save() {} restore() {} translate() {} scale() {} rotate() {} setTransform() {} resetTransform() {}
     drawImage() {}
     createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; }
-    getImageData(x, y, w, h) { return this.createImageData(w || 1, h || 1); }
+    getImageData(x, y, w, h) { this._flush(); return this.createImageData(w || 1, h || 1); }
     putImageData() {}
   }
+  define(g, "__flushCanvases", () => {
+    if (__dirtyCanvases.size === 0) return;
+    for (const c of Array.from(__dirtyCanvases)) c._flush();
+  });
   define(g, "CanvasRenderingContext2D", CanvasRenderingContext2D);
   const canvasCtxs = new WeakMap();
   define(g, "__canvasContext", (canvas, kind) => {

@@ -274,7 +274,11 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if k == "id" || k == "class" {
 			d.invalidateIdx()
 		}
-		d.host.Changed()
+		if sc, ok := d.host.(interface{ StyleChanged() }); ok && (k == "class" || k == "id" || k == "style") {
+			sc.StyleChanged()
+		} else {
+			d.host.Changed()
+		}
 		return nil, nil
 	case "removeAttr":
 		k := attrKey(n, toStr(arg(1)))
@@ -282,8 +286,79 @@ func (d *DOM) call(a []any) (res any, err error) {
 		if k == "id" || k == "class" {
 			d.invalidateIdx()
 		}
-		d.host.Changed()
+		if sc, ok := d.host.(interface{ StyleChanged() }); ok && (k == "class" || k == "id" || k == "style") {
+			sc.StyleChanged()
+		} else {
+			d.host.Changed()
+		}
 		return nil, nil
+	case "classOp": // id, op("add"|"remove"|"toggle"), token
+		if n == nil || n.Type != dom.TypeElement {
+			return false, nil
+		}
+		cop := toStr(arg(1))
+		tok := toStr(arg(2))
+		cur := n.Get("class")
+		has := dom.HasClassWord(cur, tok)
+		var next string
+		var res bool
+		changed := false
+		switch cop {
+		case "add":
+			res = true
+			if !has {
+				if cur == "" {
+					next = tok
+				} else {
+					next = cur + " " + tok
+				}
+				changed = true
+			}
+		case "remove":
+			res = false
+			if has {
+				parts := strings.Fields(cur)
+				out := parts[:0]
+				for _, p := range parts {
+					if p != tok {
+						out = append(out, p)
+					}
+				}
+				next = strings.Join(out, " ")
+				changed = true
+			}
+		case "toggle":
+			if has {
+				res = false
+				parts := strings.Fields(cur)
+				out := parts[:0]
+				for _, p := range parts {
+					if p != tok {
+						out = append(out, p)
+					}
+				}
+				next = strings.Join(out, " ")
+				changed = true
+			} else {
+				res = true
+				if cur == "" {
+					next = tok
+				} else {
+					next = cur + " " + tok
+				}
+				changed = true
+			}
+		}
+		if changed {
+			n.SetAttr("class", next)
+			d.invalidateIdx()
+			if sc, ok := d.host.(interface{ StyleChanged() }); ok {
+				sc.StyleChanged()
+			} else {
+				d.host.Changed()
+			}
+		}
+		return res, nil
 	case "attrs": // [name, value, name, value, ...]
 		var out []any
 		for _, k := range n.AttrNames() {

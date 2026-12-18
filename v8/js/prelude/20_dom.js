@@ -6,7 +6,30 @@
 (function () {
   const g = globalThis;
   const define = g.__define;
-  const D = __dom;
+  const rawD = __dom;
+  let domGen = 1;
+  let cacheGen = 0;
+  const qsaCache = new Map();
+  const qsCache = new Map();
+  const byIdCache = new Map();
+  const textCache = new Map();
+  const validAttrNames = new Set();
+  const validTagNames = new Map();
+  const MUT_OPS = new Set(["setText", "setData", "setAttr", "removeAttr", "classOp", "insert", "replace", "remove", "setInnerHTML", "adopt"]);
+  function syncCache() {
+    if (cacheGen !== domGen) {
+      qsaCache.clear();
+      qsCache.clear();
+      byIdCache.clear();
+      textCache.clear();
+      cacheGen = domGen;
+    }
+  }
+  const D = (...a) => {
+    if (MUT_OPS.has(a[0])) domGen++;
+    return rawD(...a);
+  };
+  define(g, "__bumpDomGen", () => { domGen++; });
   const call = (...a) => { try { return D(...a); } catch (e) { g.__rethrow(e); } };
   const ID = Symbol("id");
   const wrappers = new Map();
@@ -20,15 +43,23 @@
   const HTML_NS = "http://www.w3.org/1999/xhtml", SVG_NS = "http://www.w3.org/2000/svg", MATH_NS = "http://www.w3.org/1998/Math/MathML";
   const nsURI = (ns) => (ns === "" ? HTML_NS : ns === "svg" ? SVG_NS : ns === "math" ? MATH_NS : ns);
 
+  const NT = Symbol("nt"), LN = Symbol("ln"), NS = Symbol("ns");
+  function wrapKnown(id, type, tag, ns) {
+    if (!id) return null;
+    let w = wrappers.get(id);
+    if (w) return w;
+    w = Object.create(protoFor(type, tag, ns));
+    Object.defineProperty(w, ID, { value: id });
+    w[NT] = type; w[LN] = tag; w[NS] = ns;
+    wrappers.set(id, w);
+    return w;
+  }
   function wrap(id) {
     if (!id) return null;
     let w = wrappers.get(id);
     if (w) return w;
     const [type, tag, ns] = D("info", id);
-    w = Object.create(protoFor(type, tag, ns));
-    Object.defineProperty(w, ID, { value: id });
-    wrappers.set(id, w);
-    return w;
+    return wrapKnown(id, type, tag, ns);
   }
   const wrapList = (ids) => ids.map(wrap);
   define(g, "__wrap", wrap);
@@ -101,6 +132,40 @@
   define(g, "HTMLCollection", HTMLCollection);
   const nodeList = (ids) => new NodeList(wrapList(ids));
   const collection = (ids) => new HTMLCollection(wrapList(ids));
+  class LazyHTMLCollection {
+    constructor(ids, tag) { this._ids = ids; this._tag = tag; this._cache = null; }
+    get length() { return this._ids.length; }
+    item(i) {
+      if (i < 0 || i >= this._ids.length) return null;
+      if (!this._cache) this._cache = new Array(this._ids.length);
+      let el = this._cache[i];
+      if (!el) {
+        el = this._tag === "*" ? wrap(this._ids[i]) : wrapKnown(this._ids[i], 1, this._tag, "");
+        this._cache[i] = el;
+      }
+      return el;
+    }
+    namedItem(name) { for (let i = 0; i < this._ids.length; i++) { const e = this.item(i); if (e.id === name || e.getAttribute("name") === name) return e; } return null; }
+    forEach(fn, t) { for (let i = 0; i < this._ids.length; i++) fn.call(t, this.item(i), i, this); }
+    *[Symbol.iterator]() { for (let i = 0; i < this._ids.length; i++) yield this.item(i); }
+  }
+  const lazyColHandler = {
+    get(target, prop, receiver) {
+      if (typeof prop === "string") {
+        const idx = Number(prop);
+        if (idx >= 0 && idx < target._ids.length && String(idx) === prop) return target.item(idx);
+      }
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  };
+  const collectionTag = (ids, tag) => {
+    if (ids.length > 16) return new Proxy(new LazyHTMLCollection(ids, tag), lazyColHandler);
+    if (tag === "*") return collection(ids);
+    const out = new Array(ids.length);
+    for (let i = 0; i < ids.length; i++) out[i] = wrapKnown(ids[i], 1, tag, "");
+    return new HTMLCollection(out);
+  };
 
   // ---- script, style and image loading ------------------------------------
   // Elements that load something when connected. The page (content) does
@@ -130,9 +195,9 @@
   // ---- Node ---------------------------------------------------------------
   const names = { 3: "#text", 8: "#comment", 9: "#document", 11: "#document-fragment" };
   class Node extends EventTarget {
-    get nodeType() { return D("info", this[ID])[0]; }
+    get nodeType() { return this[NT]; }
     get nodeName() {
-      const [t, tag, ns] = D("info", this[ID]);
+      const t = this[NT], tag = this[LN], ns = this[NS];
       if (t === 1) return ns === "" ? tag.toUpperCase() : tag;
       if (t === 10) return tag;
       return names[t];
@@ -151,7 +216,17 @@
     getRootNode() { let n = this; for (let p = n.parentNode; p; p = p.parentNode) n = p; return n; }
     get nodeValue() { const t = this.nodeType; return t === 3 || t === 8 ? D("data", this[ID]) : null; }
     set nodeValue(v) { const t = this.nodeType; if (t === 3 || t === 8) this.data = v; }
-    get textContent() { const t = this.nodeType; if (t === 9 || t === 10) return null; return t === 3 || t === 8 ? D("data", this[ID]) : D("text", this[ID]); }
+    get textContent() {
+      const t = this[NT];
+      if (t === 9 || t === 10) return null;
+      if (t === 3 || t === 8) return D("data", this[ID]);
+      syncCache();
+      const id = this[ID];
+      if (textCache.has(id)) return textCache.get(id);
+      const v = D("text", id);
+      textCache.set(id, v);
+      return v;
+    }
     set textContent(v) {
       const t = this.nodeType;
       if (t === 3 || t === 8) { this.data = v; return; }
@@ -238,9 +313,27 @@
     append(...a) { this.appendChild(oneNode(a)); },
     prepend(...a) { this.insertBefore(oneNode(a), this.firstChild); },
     replaceChildren(...a) { while (this.firstChild) this.removeChild(this.firstChild); if (a.length) this.append(...a); },
-    querySelector(s) { return wrap(call("qs", this[ID], String(s))); },
-    querySelectorAll(s) { return nodeList(call("qsa", this[ID], String(s))); },
-    getElementsByTagName(t) { return collection(D("byTag", this[ID], String(t))); },
+    querySelector(s) {
+      const sel = String(s), key = this[ID] + "\0" + sel;
+      syncCache();
+      if (qsCache.has(key)) return qsCache.get(key);
+      const res = wrap(call("qs", this[ID], sel));
+      qsCache.set(key, res);
+      return res;
+    },
+    querySelectorAll(s) {
+      const sel = String(s), key = this[ID] + "\0" + sel;
+      syncCache();
+      let res = qsaCache.get(key);
+      if (res) return res;
+      res = nodeList(call("qsa", this[ID], sel));
+      qsaCache.set(key, res);
+      return res;
+    },
+    getElementsByTagName(t) {
+      const s = String(t), low = s === "*" ? "*" : s.toLowerCase();
+      return collectionTag(D("byTag", this[ID], low), low);
+    },
     getElementsByTagNameNS(ns, t) { return collection(D("byTag", this[ID], String(t))); },
     getElementsByClassName(c) { return collection(D("byClass", this[ID], String(c))); },
   };
@@ -287,7 +380,14 @@
   }
   mix(DocumentType, childNode);
   class DocumentFragment extends Node {
-    getElementById(id) { return wrap(D("byId", this[ID], String(id))); }
+    getElementById(id) {
+      const sid = String(id), key = this[ID] + "\0" + sid;
+      syncCache();
+      if (byIdCache.has(key)) return byIdCache.get(key);
+      const res = wrap(D("byId", this[ID], sid));
+      byIdCache.set(key, res);
+      return res;
+    }
   }
   mix(DocumentFragment, parentNode);
   class ShadowRoot extends DocumentFragment {
@@ -314,13 +414,31 @@
     item(i) { return this._get()[i] ?? null; }
     contains(t) { return this._get().includes(String(t)); }
     add(...ts) {
+      if (this._attr === "class" && !observers.length && ts.length === 1) {
+        const t = String(ts[0]);
+        if (!t) throw new DOMException("The token provided must not be empty.", "SyntaxError");
+        if (/\s/.test(t)) throw new DOMException("The token provided contains HTML space characters.", "InvalidCharacterError");
+        D("classOp", this._el[ID], "add", t);
+        return;
+      }
       const l = this._get();
       for (let t of ts) { t = String(t); if (!t) throw new DOMException("The token provided must not be empty.", "SyntaxError"); if (/\s/.test(t)) throw new DOMException("The token provided contains HTML space characters.", "InvalidCharacterError"); if (!l.includes(t)) l.push(t); }
       this._set(l);
     }
-    remove(...ts) { const s = ts.map(String); const l = this._get().filter((x) => !s.includes(x)); if (this._el.hasAttribute(this._attr)) this._set(l); }
+    remove(...ts) {
+      if (this._attr === "class" && !observers.length && ts.length === 1) {
+        D("classOp", this._el[ID], "remove", String(ts[0]));
+        return;
+      }
+      const s = ts.map(String); const l = this._get().filter((x) => !s.includes(x)); if (this._el.hasAttribute(this._attr)) this._set(l);
+    }
     toggle(t, force) {
       t = String(t);
+      if (this._attr === "class" && !observers.length && force === undefined) {
+        if (!t) throw new DOMException("The token provided must not be empty.", "SyntaxError");
+        if (/\s/.test(t)) throw new DOMException("The token provided contains HTML space characters.", "InvalidCharacterError");
+        return !!D("classOp", this._el[ID], "toggle", t);
+      }
       const has = this.contains(t);
       if (has && force !== true) { this.remove(t); return false; }
       if (!has && force !== false) { this.add(t); return true; }
@@ -427,7 +545,7 @@
 
   class Element extends Node {
     get tagName() { return this.nodeName; }
-    get localName() { return D("info", this[ID])[1]; }
+    get localName() { return this[LN]; }
     get namespaceURI() { return nsURI(D("info", this[ID])[2]); }
     get prefix() { return null; }
     get id() { return this.getAttribute("id") || ""; }
@@ -444,15 +562,17 @@
     hasAttributes() { return D("attrs", this[ID]).length > 0; }
     setAttribute(n, v) {
       n = String(n);
-      if (!/^[^\s"'>/=\x00-\x1f\x7f]+$/.test(n)) throw new DOMException("'" + n + "' is not a valid attribute name.", "InvalidCharacterError");
+      if (!validAttrNames.has(n)) {
+        if (!/^[^\s"'>/=\x00-\x1f\x7f]+$/.test(n)) throw new DOMException("'" + n + "' is not a valid attribute name.", "InvalidCharacterError");
+        if (validAttrNames.size < 512) validAttrNames.add(n);
+      }
       const old = observers.length ? this.getAttribute(n) : null;
       const cb = this.attributeChangedCallback;
       const prev = cb ? this.getAttribute(n) : null;
       D("setAttr", this[ID], n, String(v));
-      record("attributes", this, { attributeName: n.toLowerCase(), oldValue: old });
+      if (observers.length) record("attributes", this, { attributeName: n.toLowerCase(), oldValue: old });
       if (cb) { const obs = this.constructor.observedAttributes; if (obs && obs.includes(n.toLowerCase())) g.__guard(cb, this, [n.toLowerCase(), prev, String(v)]); }
-      const t = this.localName;
-      if (t === "img" && n === "src" && this.isConnected) __host("resource", this[ID]);
+      if (this[LN] === "img" && n === "src" && this.isConnected) __host("resource", this[ID]);
     }
     setAttributeNS(ns, n, v) { this.setAttribute(String(n).replace(/^.*:/, ""), v); }
     removeAttribute(n) {
@@ -1069,11 +1189,18 @@
     set title(v) { let t = this.querySelector("title"); if (!t) { t = this.createElement("title"); const h = this.head; if (h) h.appendChild(t); else return; } t.textContent = v; }
     createElement(tag, opts) {
       tag = String(tag);
-      if (!/^[A-Za-z][^\s/>\x00]*$/.test(tag)) throw new DOMException("The tag name provided ('" + tag + "') is not a valid name.", "InvalidCharacterError");
-      const el = wrap(D("create", tag));
-      const is = opts && (typeof opts === "string" ? opts : opts.is);
-      if (is) el.setAttribute("is", is);
-      g.__upgrade(el);
+      let low = validTagNames.get(tag);
+      if (low === undefined) {
+        if (!/^[A-Za-z][^\s/>\x00]*$/.test(tag)) throw new DOMException("The tag name provided ('" + tag + "') is not a valid name.", "InvalidCharacterError");
+        low = tag.toLowerCase();
+        if (validTagNames.size < 256) validTagNames.set(tag, low);
+      }
+      const el = wrapKnown(D("create", low), 1, low, "");
+      if (opts) {
+        const is = typeof opts === "string" ? opts : opts.is;
+        if (is) el.setAttribute("is", is);
+      }
+      if (g.__hasCustom && g.__hasCustom()) g.__upgrade(el);
       return el;
     }
     createElementNS(ns, qname, opts) {
@@ -1081,11 +1208,11 @@
       if (ns === HTML_NS || ns === null || ns === "") return this.createElement(local, opts);
       return wrap(D("createNS", String(ns), local));
     }
-    createTextNode(s) { return wrap(D("createText", String(s))); }
-    createComment(s) { return wrap(D("createComment", String(s))); }
+    createTextNode(s) { return wrapKnown(D("createText", String(s)), 3, "", ""); }
+    createComment(s) { return wrapKnown(D("createComment", String(s)), 8, "", ""); }
     createCDATASection(s) { return this.createTextNode(s); }
     createProcessingInstruction(t, s) { return this.createComment("?" + t + " " + s + "?"); }
-    createDocumentFragment() { return wrap(D("createFragment")); }
+    createDocumentFragment() { return wrapKnown(D("createFragment"), 11, "", ""); }
     createAttribute(n) { return new Attr(null, String(n).toLowerCase(), ""); }
     createEvent(type) {
       const map = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, uievent: UIEvent, uievents: UIEvent, mouseevent: MouseEvent, mouseevents: MouseEvent, keyboardevent: KeyboardEvent, focusevent: FocusEvent, messageevent: MessageEvent, errorevent: ErrorEvent, touchevent: TouchEvent };
@@ -1097,7 +1224,14 @@
     createRange() { return new Range(); }
     createTreeWalker(root, what, filter) { return new TreeWalker(root, what, filter); }
     createNodeIterator(root, what, filter) { const w = new TreeWalker(root, what, filter); w.referenceNode = root; return w; }
-    getElementById(id) { return wrap(D("byId", this[ID], String(id))); }
+    getElementById(id) {
+      const sid = String(id), key = this[ID] + "\0" + sid;
+      syncCache();
+      if (byIdCache.has(key)) return byIdCache.get(key);
+      const res = wrap(D("byId", this[ID], sid));
+      byIdCache.set(key, res);
+      return res;
+    }
     getElementsByName(n) { return this.querySelectorAll("[name=\"" + String(n).replace(/"/g, "\\\"") + "\"]"); }
     importNode(n, deep) { return n.cloneNode(deep); }
     adoptNode(n) { if (n.parentNode) n.parentNode.removeChild(n); D("adopt", n[ID]); return n; }

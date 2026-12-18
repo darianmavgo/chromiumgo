@@ -125,6 +125,7 @@ func (p *Page) Layout(width float64) *layout.Box {
 
 // LayoutFocused lays the page out with optional focused form element for caret/focus ring.
 func (p *Page) LayoutFocused(width float64, focused *dom.Node) *layout.Box {
+	p.FlushCanvases()
 	if p.stylesDirty || p.Styles == nil {
 		p.RefreshStyles()
 	}

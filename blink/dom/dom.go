@@ -50,6 +50,9 @@ func Parse(r io.Reader) (*Node, error) {
 
 // ParseString parses an HTML document from s.
 func ParseString(s string) (*Node, error) {
+	if doc, ok := fastParseHTML(s); ok {
+		return doc, nil
+	}
 	return Parse(strings.NewReader(s))
 }
 

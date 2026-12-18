@@ -65,7 +65,14 @@ var benchOutRe = regexp.MustCompile(`id="bench-out"[^>]*>([^<]+)<`)
 
 // FindChrome returns the path and version string of a local Chrome/Chromium binary, if any.
 func FindChrome() (path, version string) {
-	for _, bin := range []string{"google-chrome", "chromium", "chromium-browser"} {
+	candidates := []string{
+		"google-chrome",
+		"chromium",
+		"chromium-browser",
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+	}
+	for _, bin := range candidates {
 		if p, err := exec.LookPath(bin); err == nil {
 			out, _ := exec.Command(p, "--version").CombinedOutput()
 			return p, strings.TrimSpace(string(out))

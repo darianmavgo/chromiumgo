@@ -76,6 +76,34 @@ type Style struct {
 	Vars map[string]string
 }
 
+// LayoutEqual reports whether a and b have identical layout-affecting properties
+// (ignoring paint-only properties like Color, Background, BorderColors, Opacity).
+func (a *Style) LayoutEqual(b *Style) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Display == b.Display &&
+		a.BoxSizing == b.BoxSizing &&
+		a.Position == b.Position &&
+		a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom && a.Left == b.Left &&
+		a.Width == b.Width && a.Height == b.Height &&
+		a.MinWidth == b.MinWidth && a.MaxWidth == b.MaxWidth &&
+		a.MinHeight == b.MinHeight && a.MaxHeight == b.MaxHeight &&
+		a.Margin == b.Margin && a.Padding == b.Padding && a.BorderWidth == b.BorderWidth &&
+		a.FontSize == b.FontSize && a.FontWeight == b.FontWeight &&
+		a.FontStyle == b.FontStyle && a.FontFamily == b.FontFamily &&
+		a.TextAlign == b.TextAlign && a.WhiteSpace == b.WhiteSpace && a.LineHeight == b.LineHeight &&
+		a.FlexDirection == b.FlexDirection && a.FlexWrap == b.FlexWrap &&
+		a.JustifyContent == b.JustifyContent && a.AlignItems == b.AlignItems &&
+		a.FlexGrow == b.FlexGrow && a.FlexShrink == b.FlexShrink && a.FlexBasis == b.FlexBasis &&
+		a.Order == b.Order && a.Gap == b.Gap && a.RowGap == b.RowGap && a.ColGap == b.ColGap &&
+		a.GridTemplateCols == b.GridTemplateCols && a.AspectRatio == b.AspectRatio &&
+		a.Transform == b.Transform && a.Visibility == b.Visibility
+}
+
 // Initial is the root style before the user-agent sheet (medium font, black).
 func Initial() *Style {
 	black := color.NRGBA{A: 255}
