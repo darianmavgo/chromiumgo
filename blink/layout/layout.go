@@ -284,6 +284,8 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 	switch {
 	case (n.Tag == "input" || n.Tag == "textarea") && len(n.Children) == 0:
 		contentH = e.layoutInput(b, n, st, contentX, contentY, contentW)
+	case st.Display == "table" || st.Display == "inline-table":
+		contentH = e.layoutTable(b, n, st, contentX, contentY, contentW, &absNodes)
 	case st.Display == "grid" || st.Display == "inline-grid":
 		contentH = e.layoutGrid(b, n, st, contentX, contentY, contentW, &absNodes)
 	case st.Display == "flex" || st.Display == "inline-flex":
@@ -1646,6 +1648,155 @@ func shiftBox(b *Box, dx, dy float64) {
 	for _, c := range b.Children {
 		shiftBox(c, dx, dy)
 	}
+}
+
+// layoutTable implements basic CSS table layout (<thead>, <tbody>, <tfoot>, <tr>, <td>, <th>)
+// with colspan support, explicit cell widths, and equal-height row cells.
+func (e *engine) layoutTable(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW float64, absNodes *[]*dom.Node) float64 {
+	var rows []*dom.Node
+	var collectRows func(parent *dom.Node)
+	collectRows = func(parent *dom.Node) {
+		for _, ch := range parent.Children {
+			if ch.Type != dom.TypeElement {
+				continue
+			}
+			cst := e.style(ch)
+			if cst.Display == "none" {
+				continue
+			}
+			if cst.Position == "absolute" || cst.Position == "fixed" {
+				*absNodes = append(*absNodes, ch)
+				continue
+			}
+			switch ch.Tag {
+			case "tr":
+				rows = append(rows, ch)
+			case "thead", "tbody", "tfoot":
+				collectRows(ch)
+			default:
+				if cst.Display == "table-row" {
+					rows = append(rows, ch)
+				} else if cst.Display == "table-row-group" || cst.Display == "table-header-group" || cst.Display == "table-footer-group" {
+					collectRows(ch)
+				}
+			}
+		}
+	}
+	collectRows(n)
+	if len(rows) == 0 {
+		return 0
+	}
+
+	type cellItem struct {
+		node    *dom.Node
+		colSpan int
+	}
+	grid := make([][]cellItem, len(rows))
+	maxCols := 0
+	for ri, tr := range rows {
+		colCount := 0
+		for _, ch := range tr.Children {
+			if ch.Type != dom.TypeElement {
+				continue
+			}
+			cst := e.style(ch)
+			if cst.Display == "none" {
+				continue
+			}
+			if ch.Tag == "td" || ch.Tag == "th" || cst.Display == "table-cell" {
+				span := 1
+				if cs := strings.TrimSpace(ch.Get("colspan")); cs != "" {
+					if v, err := strconv.Atoi(cs); err == nil && v > 1 && v <= 64 {
+						span = v
+					}
+				}
+				grid[ri] = append(grid[ri], cellItem{node: ch, colSpan: span})
+				colCount += span
+			}
+		}
+		if colCount > maxCols {
+			maxCols = colCount
+		}
+	}
+	if maxCols == 0 {
+		return 0
+	}
+
+	// Determine column widths: respect explicit single-column widths, distribute remainder evenly.
+	colW := make([]float64, maxCols)
+	fixed := make([]bool, maxCols)
+	usedW := 0.0
+	fixedCount := 0
+	for _, row := range grid {
+		col := 0
+		for _, item := range row {
+			if item.colSpan == 1 && col < maxCols && !fixed[col] {
+				cst := e.style(item.node)
+				if cst.Width.Unit != css.UnitAuto {
+					if w, ok := css.Resolve(cst.Width, cst.FontSize, contentW); ok && w > 0 {
+						colW[col] = w
+						fixed[col] = true
+						usedW += w
+						fixedCount++
+					}
+				}
+			}
+			col += item.colSpan
+		}
+	}
+	if remCols := maxCols - fixedCount; remCols > 0 {
+		remW := contentW - usedW
+		if remW < float64(remCols)*20 {
+			remW = contentW / float64(maxCols) * float64(remCols)
+		}
+		each := remW / float64(remCols)
+		for i := 0; i < maxCols; i++ {
+			if !fixed[i] {
+				colW[i] = each
+			}
+		}
+	} else if usedW > contentW && usedW > 0 {
+		scale := contentW / usedW
+		for i := range colW {
+			colW[i] *= scale
+		}
+	}
+
+	cy := contentY
+	for _, row := range grid {
+		cx := contentX
+		col := 0
+		rowBoxes := make([]*Box, 0, len(row))
+		rowH := 0.0
+		for _, item := range row {
+			cellW := 0.0
+			for k := 0; k < item.colSpan && col+k < maxCols; k++ {
+				cellW += colW[col+k]
+			}
+			if cellW <= 0 {
+				cellW = contentW / float64(maxCols)
+			}
+			cb := e.layoutBlock(item.node, cx, cy, cellW, -1)
+			if cb != nil {
+				cb.W = cellW
+				if cb.H > rowH {
+					rowH = cb.H
+				}
+				rowBoxes = append(rowBoxes, cb)
+			}
+			cx += cellW
+			col += item.colSpan
+		}
+		for _, cb := range rowBoxes {
+			if cb.H < rowH {
+				cb.ContentH += rowH - cb.H
+				cb.H = rowH
+			}
+			b.Children = append(b.Children, cb)
+		}
+		cy += rowH
+	}
+	return cy - contentY
 }
 
 func (e *engine) replacedElem(n *dom.Node) (image.Image, bool) {

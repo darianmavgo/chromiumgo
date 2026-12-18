@@ -8,6 +8,11 @@ html, body, div, p, h1, h2, h3, h4, h5, h6,
 ul, ol, li, section, article, header, footer, nav, main,
 blockquote, pre, figure, figcaption, hr, form, aside, dialog,
 details, summary, c-wiz { display: block; }
+table { display: table; }
+thead, tbody, tfoot { display: block; }
+tr { display: table-row; }
+td, th { display: table-cell; padding: 2px 4px; }
+th { font-weight: 700; }
 head, style, script, link, meta, title, template, noscript, c-data, option, optgroup, [hidden] { display: none; }
 span, a, em, strong, b, i, code, small, label { display: inline; }
 img, canvas, button, input, select, textarea { display: inline-block; }

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/darianmavgo/chromiumgo/net/cache"
@@ -56,8 +57,10 @@ type Fetcher struct {
 	Client    *http.Client
 	Cache     *cache.Cache
 	Cookies   *CookieJar
-	UserAgent string
-	Now       func() time.Time
+	UserAgent     string
+	Now           func() time.Time
+	BlockTrackers bool
+	BlockedCount  atomic.Int64
 }
 
 // New returns a fetcher with a 30s timeout, in-memory cookie jar, redirect
@@ -155,6 +158,10 @@ func (f *Fetcher) Do(ctx context.Context, r Request) (*Response, error) {
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("fetch: unsupported scheme %q", u.Scheme)
+	}
+	if f.BlockTrackers && IsTrackerURL(u.String()) {
+		f.BlockedCount.Add(1)
+		return &Response{URL: u.String(), StatusCode: 204, Header: http.Header{}}, nil
 	}
 	var bodyReader io.Reader
 	if len(r.Body) > 0 {
@@ -306,6 +313,10 @@ func sniff(path string, b []byte) string {
 }
 
 func (f *Fetcher) getHTTP(ctx context.Context, u *url.URL) (*Response, error) {
+	if f.BlockTrackers && IsTrackerURL(u.String()) {
+		f.BlockedCount.Add(1)
+		return &Response{URL: u.String(), StatusCode: 204, Header: http.Header{}}, nil
+	}
 	key := cache.Key(u.String())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, key, nil)
 	if err != nil {

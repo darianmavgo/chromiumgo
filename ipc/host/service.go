@@ -71,7 +71,20 @@ func NewService(ctx context.Context, opt Options) (*Service, error) {
 		ownDir:         ownDir,
 		devtoolsSocket: opt.DevToolsSocket,
 	}
-	s.session.NewTab(opt.InitialURL, true)
+	if opt.InitialURL == "" && opt.Store != nil {
+		if saved, activeIdx := opt.Store.LoadSessionTabs(ctx); len(saved) > 0 {
+			if activeIdx < 0 || activeIdx >= len(saved) {
+				activeIdx = len(saved) - 1
+			}
+			for i, u := range saved {
+				s.session.NewTab(u, i == activeIdx)
+			}
+		} else {
+			s.session.NewTab("", true)
+		}
+	} else {
+		s.session.NewTab(opt.InitialURL, true)
+	}
 	return s, nil
 }
 
@@ -671,6 +684,70 @@ func (s *Service) handlers() map[string]uilink.Handler {
 				return nil, err
 			}
 			return DevToolsReportResult{TabID: tid, Markdown: md}, nil
+		},
+		MethodFindQuery: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p FindQueryParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var out browser.FindResult
+			if err := s.do(ctx, func() { out = s.session.FindInPage(p.Query, p.Step) }); err != nil {
+				return nil, err
+			}
+			return out, nil
+		},
+		MethodBookmarkToggle: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var on bool
+			if err := s.do(ctx, func() { on = s.session.ToggleBookmark() }); err != nil {
+				return nil, err
+			}
+			return ToggleResult{Enabled: on}, nil
+		},
+		MethodAutofillSuggest: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var items any
+			if err := s.do(ctx, func() { items = s.session.AutofillSuggestions() }); err != nil {
+				return nil, err
+			}
+			return items, nil
+		},
+		MethodAutofillApply: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p AutofillApplyParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var ok bool
+			if err := s.do(ctx, func() { ok = s.session.ApplyAutofill(p.Value) }); err != nil {
+				return nil, err
+			}
+			return OKResult{OK: ok}, nil
+		},
+		MethodPageCopyText: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var txt string
+			if err := s.do(ctx, func() { txt = s.session.CopyText() }); err != nil {
+				return nil, err
+			}
+			return CopyTextResult{Text: txt}, nil
+		},
+		MethodToggleDark: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var on bool
+			if err := s.do(ctx, func() { on = s.session.ToggleDarkMode() }); err != nil {
+				return nil, err
+			}
+			return ToggleResult{Enabled: on}, nil
+		},
+		MethodToggleReader: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var on bool
+			if err := s.do(ctx, func() { on = s.session.ToggleReaderMode() }); err != nil {
+				return nil, err
+			}
+			return ToggleResult{Enabled: on}, nil
+		},
+		MethodToggleAdBlock: func(ctx context.Context, _ *uilink.Call) (any, error) {
+			var on bool
+			if err := s.do(ctx, func() { on = s.session.ToggleAdBlock() }); err != nil {
+				return nil, err
+			}
+			return ToggleResult{Enabled: on}, nil
 		},
 		MethodEngineShutdown: func(context.Context, *uilink.Call) (any, error) {
 			if s.shutdown != nil {

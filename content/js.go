@@ -365,6 +365,18 @@ func (p *Page) EvalConsole(expr string) (string, error) {
 	return val, nil
 }
 
+// InvalidateSheets forces stylesheets to be re-parsed (e.g. after toggling Dark Mode).
+func (p *Page) InvalidateSheets() {
+	if p == nil {
+		return
+	}
+	p.sheetsDirty = true
+	p.stylesDirty = true
+	p.boxDirty = true
+	p.ruleSet = nil
+	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
+}
+
 // RefreshStyles recomputes CSS styles from current <style> and <link> elements.
 func (p *Page) RefreshStyles() {
 	if p.ruleSet == nil || p.sheetsDirty {
@@ -519,6 +531,15 @@ func (p *Page) executeScriptNode(ctx context.Context, s *dom.Node, fallbackName 
 			_, _ = p.Runtime.Call("__loaded", id, true)
 		}
 		return
+	}
+	if strings.EqualFold(strings.TrimSpace(s.Get("type")), "module") {
+		code = transformESModule(code)
+		if strings.TrimSpace(code) == "" {
+			if srcAttr != "" {
+				_, _ = p.Runtime.Call("__loaded", id, true)
+			}
+			return
+		}
 	}
 	p.Runtime.Eval(fmt.Sprintf(`globalThis.__currentScript = __wrap(%d); void 0;`, id), "")
 	p.ScriptsRun++

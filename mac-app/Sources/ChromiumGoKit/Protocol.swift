@@ -40,6 +40,14 @@ public enum HostMethod {
     public static let devToolsDOM = "devtools.dom"
     public static let devToolsClear = "devtools.clear"
     public static let devToolsReport = "devtools.report"
+    public static let findQuery = "find.query"
+    public static let bookmarkToggle = "bookmark.toggle"
+    public static let autofillSuggest = "autofill.suggest"
+    public static let autofillApply = "autofill.apply"
+    public static let pageCopyText = "page.copy_text"
+    public static let toggleDark = "prefs.toggle_dark"
+    public static let toggleReader = "prefs.toggle_reader"
+    public static let toggleAdBlock = "prefs.toggle_adblock"
     public static let engineShutdown = "engine.shutdown"
 }
 
@@ -106,6 +114,12 @@ public struct BrowserState: Codable, Sendable, Equatable {
     public var scale: Double
     public var zoom: Double?
     public var buildCommit: String?
+    public var isBookmarked: Bool?
+    public var darkMode: Bool?
+    public var readerMode: Bool?
+    public var adBlock: Bool?
+    public var blockedCount: Int64?
+    public var bookmarks: [BookmarkItem]?
 
     enum CodingKeys: String, CodingKey {
         case tabs
@@ -117,6 +131,12 @@ public struct BrowserState: Codable, Sendable, Equatable {
         case scale
         case zoom
         case buildCommit = "build_commit"
+        case isBookmarked = "is_bookmarked"
+        case darkMode = "dark_mode"
+        case readerMode = "reader_mode"
+        case adBlock = "ad_block"
+        case blockedCount = "blocked_count"
+        case bookmarks
     }
 
     public var activeTab: TabInfo? {
@@ -462,4 +482,47 @@ public struct DevToolsReportResult: Codable, Sendable, Equatable {
         case tabID = "tab_id"
         case markdown
     }
+}
+
+public struct BookmarkItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { url }
+    public var url: String
+    public var title: String
+    public var created: Int64?
+}
+
+public struct FindQueryParams: Codable, Sendable {
+    public var query: String
+    public var step: Int
+    public init(query: String, step: Int = 0) {
+        self.query = query
+        self.step = step
+    }
+}
+
+public struct FindResult: Codable, Sendable, Equatable {
+    public var query: String
+    public var count: Int
+    public var active: Int
+}
+
+public struct AutofillItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(name)::\(value)" }
+    public var name: String
+    public var value: String
+    public var count: Int?
+    public var source: String?
+}
+
+public struct AutofillApplyParams: Codable, Sendable {
+    public var value: String
+    public init(value: String) { self.value = value }
+}
+
+public struct ToggleResult: Codable, Sendable, Equatable {
+    public var enabled: Bool
+}
+
+public struct CopyTextResult: Codable, Sendable, Equatable {
+    public var text: String
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/darianmavgo/chromiumgo/blink/css"
 	"github.com/darianmavgo/chromiumgo/blink/dom"
 	"github.com/darianmavgo/chromiumgo/blink/layout"
 	"github.com/darianmavgo/chromiumgo/blink/paint"
@@ -43,8 +44,14 @@ type StateSnapshot struct {
 	ViewportW   int       `json:"viewport_w"`
 	ViewportH   int       `json:"viewport_h"`
 	Scale       float64   `json:"scale"`
-	Zoom        float64   `json:"zoom,omitempty"`
-	BuildCommit string    `json:"build_commit,omitempty"`
+	Zoom         float64          `json:"zoom,omitempty"`
+	BuildCommit  string           `json:"build_commit,omitempty"`
+	IsBookmarked bool             `json:"is_bookmarked,omitempty"`
+	DarkMode     bool             `json:"dark_mode,omitempty"`
+	ReaderMode   bool             `json:"reader_mode,omitempty"`
+	AdBlock      bool             `json:"ad_block,omitempty"`
+	BlockedCount int64            `json:"blocked_count,omitempty"`
+	Bookmarks    []store.Bookmark `json:"bookmarks,omitempty"`
 }
 
 // BuildCommit can be overridden at link time via:
@@ -110,6 +117,11 @@ type Tab struct {
 	Pending         Entry
 	PendKnd         loadKind
 	lastDevToolsRev uint64
+	findQuery       string
+	findMatches     []FindMatch
+	findActive      int
+	readerOrigPage  *content.Page
+	readerActive    bool
 }
 
 func (t *Tab) url() string {
@@ -1208,6 +1220,13 @@ func (s *Session) submitNativeForm(t *Tab, form, submitter *dom.Node) {
 			}
 		}
 		vals.Add(name, val)
+		if s.store != nil && val != "" && len(val) <= 256 &&
+			inType != "password" && inType != "hidden" && inType != "checkbox" && inType != "radio" {
+			lname := strings.ToLower(name)
+			if !strings.Contains(lname, "pass") && !strings.Contains(lname, "token") && !strings.Contains(lname, "csrf") && !strings.Contains(lname, "secret") {
+				_ = s.store.UpsertAutofill(s.ctx, store.AutofillEntry{Name: name, Value: val, Count: 1})
+			}
+		}
 	})
 	if submitter != nil && !submitter.HasAttr("disabled") {
 		if sname := submitter.Get("name"); sname != "" {
@@ -1572,16 +1591,34 @@ func (s *Session) Snapshot() StateSnapshot {
 			activeID = t.ID
 		}
 	}
+	var isBookmarked, readerMode, adBlock bool
+	var blockedCount int64
+	if t := s.ActiveTab(); t != nil {
+		readerMode = t.readerActive
+		if s.store != nil {
+			isBookmarked = s.store.IsBookmarked(s.ctx, t.url())
+		}
+	}
+	if s.fetcher != nil {
+		adBlock = s.fetcher.BlockTrackers
+		blockedCount = s.fetcher.BlockedCount.Load()
+	}
 	return StateSnapshot{
-		Tabs:        infos,
-		ActiveTabID: activeID,
-		HoverURL:    s.hoverURL,
-		Cursor:      s.cursor,
-		ViewportW:   s.cssW,
-		ViewportH:   s.cssH,
-		Scale:       s.scale,
-		Zoom:        s.effectiveZoom(),
-		BuildCommit: currentBuildCommit(),
+		Tabs:         infos,
+		ActiveTabID:  activeID,
+		HoverURL:     s.hoverURL,
+		Cursor:       s.cursor,
+		ViewportW:    s.cssW,
+		ViewportH:    s.cssH,
+		Scale:        s.scale,
+		Zoom:         s.effectiveZoom(),
+		BuildCommit:  currentBuildCommit(),
+		IsBookmarked: isBookmarked,
+		DarkMode:     css.DarkMode(),
+		ReaderMode:   readerMode,
+		AdBlock:      adBlock,
+		BlockedCount: blockedCount,
+		Bookmarks:    s.ListBookmarks(),
 	}
 }
 
@@ -1605,6 +1642,7 @@ func (s *Session) PageFrame() *image.NRGBA {
 	}
 	if t != nil && t.Box != nil {
 		paint.PaintScaled(view, t.Box, paintScale)
+		s.paintFindHighlights(view, t, paintScale)
 	} else {
 		skia.Fill(view, view.Bounds(), white)
 	}
@@ -1613,8 +1651,19 @@ func (s *Session) PageFrame() *image.NRGBA {
 	return view
 }
 
-// Close releases all open tab runtimes cleanly.
+// Close releases all open tab runtimes cleanly and persists open tab URLs for session restore.
 func (s *Session) Close() {
+	if s.store != nil {
+		var urls []string
+		for _, t := range s.tabs {
+			if u := t.url(); u != "" && !strings.HasPrefix(u, "about:") {
+				urls = append(urls, u)
+			}
+		}
+		if len(urls) > 0 {
+			_ = s.store.SaveSessionTabs(s.ctx, urls, s.active)
+		}
+	}
 	for _, t := range s.tabs {
 		s.stopTab(t)
 		if t.Page != nil {

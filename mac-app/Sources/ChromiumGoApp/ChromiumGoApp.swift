@@ -30,6 +30,10 @@ struct ChromiumGoApp: App {
                 Divider()
                 Button("Open Location…") { store.focusOmnibox() }
                     .keyboardShortcut("l", modifiers: .command)
+                Button("Find in Page…") { store.openFind() }
+                    .keyboardShortcut("f", modifiers: .command)
+                Button("Bookmark This Page") { store.toggleBookmark() }
+                    .keyboardShortcut("d", modifiers: .command)
                 Divider()
                 Button("Close Tab") { store.closeTab() }
                     .keyboardShortcut("w", modifiers: .command)
@@ -50,6 +54,22 @@ struct ChromiumGoApp: App {
                     .keyboardShortcut("=", modifiers: .command)
                 Button("Zoom Out") { store.zoomOut() }
                     .keyboardShortcut("-", modifiers: .command)
+                Divider()
+                Button("Toggle Reader Mode") { store.toggleReaderMode() }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                Button("Toggle Dark Mode") { store.toggleDarkMode() }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("Toggle Tracker Blocker") { store.toggleAdBlock() }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
+                Button("Copy Focused / Page Text") {
+                    Task {
+                        if let txt = await store.fetchCopyText(), !txt.isEmpty {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(txt, forType: .string)
+                        }
+                    }
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
             }
             CommandMenu("History") {
                 Button("Home") { store.goHome() }

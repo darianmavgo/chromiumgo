@@ -30,6 +30,20 @@ public final class BrowserStore {
     public var devToolsDOM: DevToolsDOMResult?
     public var domSelector: String = ""
 
+    // Ergonomics: Find-in-Page, Bookmarks, Autofill, Reader/Dark/AdBlock
+    public var isBookmarked: Bool = false
+    public var darkMode: Bool = false
+    public var readerMode: Bool = false
+    public var adBlock: Bool = false
+    public var blockedCount: Int64 = 0
+    public var bookmarks: [BookmarkItem] = []
+    public var findOpen: Bool = false
+    public var findQuery: String = ""
+    public var findCount: Int = 0
+    public var findActive: Int = 0
+    public var focusFindSignal: Int = 0
+    public var autofillItems: [AutofillItem] = []
+
     private var client: UILinkClient?
     private var lastFrameSeq: UInt64 = 0
     private var suggestTask: Task<Void, Never>?
@@ -137,6 +151,12 @@ public final class BrowserStore {
         if let c = state.buildCommit, !c.isEmpty {
             buildCommit = c
         }
+        isBookmarked = state.isBookmarked ?? false
+        darkMode = state.darkMode ?? false
+        readerMode = state.readerMode ?? false
+        adBlock = state.adBlock ?? false
+        blockedCount = state.blockedCount ?? 0
+        bookmarks = state.bookmarks ?? []
         if !isEditingOmnibox, let active = state.activeTab {
             omniboxText = active.url
         }
@@ -379,6 +399,7 @@ public final class BrowserStore {
         guard let link = client else { return }
         Task {
             let _: OKResult? = try? await link.call(method: HostMethod.inputClick, params: ClickParams(x: x, y: y, button: button, openInNewTab: openInNewTab))
+            self.refreshAutofill()
         }
     }
 
@@ -431,6 +452,7 @@ public final class BrowserStore {
         guard let link = client else { return }
         Task {
             let _: OKResult? = try? await link.call(method: HostMethod.inputKey, params: KeyParams(rune: rune, name: name, ctrl: ctrl, alt: alt, shift: shift, meta: meta))
+            self.refreshAutofill()
         }
     }
 
@@ -546,5 +568,96 @@ public final class BrowserStore {
             params: TabIDParams(tabID: activeTabID)
         )
         return res?.markdown
+    }
+
+    public func openFind() {
+        findOpen = true
+        focusFindSignal += 1
+    }
+
+    public func closeFind() {
+        findOpen = false
+        findQuery = ""
+        findCount = 0
+        findActive = 0
+        find(step: 0)
+    }
+
+    public func find(step: Int = 0) {
+        guard let link = client else { return }
+        let q = findQuery
+        Task { [weak self] in
+            if let res: FindResult = try? await link.call(
+                method: HostMethod.findQuery,
+                params: FindQueryParams(query: q, step: step)
+            ) {
+                self?.findCount = res.count
+                self?.findActive = res.active
+            }
+        }
+    }
+
+    public func toggleBookmark() {
+        guard let link = client else { return }
+        Task { [weak self] in
+            if let res: ToggleResult = try? await link.call(method: HostMethod.bookmarkToggle) {
+                self?.isBookmarked = res.enabled
+            }
+        }
+    }
+
+    public func toggleDarkMode() {
+        guard let link = client else { return }
+        Task { [weak self] in
+            if let res: ToggleResult = try? await link.call(method: HostMethod.toggleDark) {
+                self?.darkMode = res.enabled
+            }
+        }
+    }
+
+    public func toggleReaderMode() {
+        guard let link = client else { return }
+        Task { [weak self] in
+            if let res: ToggleResult = try? await link.call(method: HostMethod.toggleReader) {
+                self?.readerMode = res.enabled
+            }
+        }
+    }
+
+    public func toggleAdBlock() {
+        guard let link = client else { return }
+        Task { [weak self] in
+            if let res: ToggleResult = try? await link.call(method: HostMethod.toggleAdBlock) {
+                self?.adBlock = res.enabled
+            }
+        }
+    }
+
+    public func refreshAutofill() {
+        guard let link = client else { return }
+        Task { [weak self] in
+            if let items: [AutofillItem] = try? await link.call(method: HostMethod.autofillSuggest) {
+                self?.autofillItems = items
+            } else {
+                self?.autofillItems = []
+            }
+        }
+    }
+
+    public func applyAutofill(_ value: String) {
+        guard let link = client else { return }
+        autofillItems = []
+        Task {
+            let _: OKResult? = try? await link.call(
+                method: HostMethod.autofillApply,
+                params: AutofillApplyParams(value: value)
+            )
+        }
+    }
+
+    public func fetchCopyText() async -> String? {
+        guard let link = client else { return nil }
+        let res: CopyTextResult? = try? await link.call(method: HostMethod.pageCopyText)
+        return res?.text
     }
 }

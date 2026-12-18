@@ -44,8 +44,16 @@ const (
 	MethodDevToolsEval   = "devtools.eval"
 	MethodDevToolsDOM    = "devtools.dom"
 	MethodDevToolsClear  = "devtools.clear"
-	MethodDevToolsReport = "devtools.report"
-	MethodEngineShutdown = "engine.shutdown"
+	MethodDevToolsReport  = "devtools.report"
+	MethodFindQuery       = "find.query"
+	MethodBookmarkToggle  = "bookmark.toggle"
+	MethodAutofillSuggest = "autofill.suggest"
+	MethodAutofillApply   = "autofill.apply"
+	MethodPageCopyText    = "page.copy_text"
+	MethodToggleDark      = "prefs.toggle_dark"
+	MethodToggleReader    = "prefs.toggle_reader"
+	MethodToggleAdBlock   = "prefs.toggle_adblock"
+	MethodEngineShutdown  = "engine.shutdown"
 )
 
 // Unsolicited notice names (id == 0) pushed from the Go engine to the UI.
@@ -181,4 +189,21 @@ type DevToolsClearParams struct {
 type DevToolsReportResult struct {
 	TabID    int    `json:"tab_id"`
 	Markdown string `json:"markdown"`
+}
+
+type FindQueryParams struct {
+	Query string `json:"query"`
+	Step  int    `json:"step,omitempty"`
+}
+
+type ToggleResult struct {
+	Enabled bool `json:"enabled"`
+}
+
+type CopyTextResult struct {
+	Text string `json:"text"`
+}
+
+type AutofillApplyParams struct {
+	Value string `json:"value"`
 }

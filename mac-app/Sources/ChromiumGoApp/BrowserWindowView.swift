@@ -5,6 +5,7 @@ import SwiftUI
 struct BrowserWindowView: View {
     @Bindable var store: BrowserStore
     @FocusState private var omniboxFocused: Bool
+    @FocusState private var findFocused: Bool
     @State private var selectedSuggestion: Int = -1
     @State private var devToolsHeight: CGFloat = 280
 
@@ -13,6 +14,10 @@ struct BrowserWindowView: View {
             tabBar
             Divider()
             toolbar
+            if !store.bookmarks.isEmpty {
+                Divider()
+                bookmarksBar
+            }
             Divider()
             ZStack(alignment: .topLeading) {
                 PageViewportView(store: store)
@@ -43,6 +48,25 @@ struct BrowserWindowView: View {
                     .background(.ultraThickMaterial)
                 }
 
+                if store.findOpen {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            findInPageOverlay
+                                .padding(10)
+                        }
+                        Spacer()
+                    }
+                }
+
+                if !store.autofillItems.isEmpty {
+                    VStack {
+                        Spacer()
+                        autofillBar
+                            .padding(10)
+                    }
+                }
+
                 if !store.hoverURL.isEmpty {
                     VStack {
                         Spacer()
@@ -68,6 +92,9 @@ struct BrowserWindowView: View {
                 DevToolsView(store: store)
                     .frame(height: devToolsHeight)
             }
+        }
+        .onChange(of: store.focusFindSignal) { _, _ in
+            findFocused = true
         }
         .onChange(of: store.focusOmniboxSignal) { _, _ in
             omniboxFocused = true
@@ -262,6 +289,58 @@ struct BrowserWindowView: View {
                     .stroke(omniboxFocused ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: omniboxFocused ? 2 : 1)
             )
 
+            Button {
+                store.toggleBookmark()
+            } label: {
+                Image(systemName: store.isBookmarked ? "star.fill" : "star")
+                    .font(.system(size: 12))
+                    .foregroundStyle(store.isBookmarked ? .yellow : .secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help("Bookmark This Page (⌘D)")
+
+            Button {
+                store.toggleReaderMode()
+            } label: {
+                Image(systemName: store.readerMode ? "book.fill" : "book")
+                    .font(.system(size: 12))
+                    .foregroundStyle(store.readerMode ? Color.accentColor : .secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help("Toggle Reader Mode (⌥⌘R)")
+
+            Button {
+                store.toggleDarkMode()
+            } label: {
+                Image(systemName: store.darkMode ? "moon.fill" : "moon")
+                    .font(.system(size: 12))
+                    .foregroundStyle(store.darkMode ? Color.accentColor : .secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help("Toggle Dark Mode (⇧⌘K)")
+
+            Button {
+                store.toggleAdBlock()
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: store.adBlock ? "shield.fill" : "shield")
+                        .font(.system(size: 12))
+                        .foregroundStyle(store.adBlock ? .green : .secondary)
+                    if store.adBlock && store.blockedCount > 0 {
+                        Text("\(store.blockedCount)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.green)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help("Toggle Tracker Blocker (⇧⌘B)")
+
             if abs(store.zoom - 1.0) > 0.005 {
                 Button {
                     store.zoomReset()
@@ -323,6 +402,104 @@ struct BrowserWindowView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private var bookmarksBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(store.bookmarks) { bm in
+                    Button {
+                        store.navigate(bm.url)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Text(bm.title)
+                                .font(.system(size: 11))
+                                .lineLimit(1)
+                                .frame(maxWidth: 140, alignment: .leading)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.05)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(bm.url)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var findInPageOverlay: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            TextField("Find in page (or /regex/)", text: $store.findQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .frame(width: 190)
+                .focused($findFocused)
+                .onChange(of: store.findQuery) { _, _ in
+                    store.find(step: 0)
+                }
+                .onSubmit {
+                    store.find(step: 1)
+                }
+                .onKeyPress(.escape) {
+                    store.closeFind()
+                    return .handled
+                }
+            Text(store.findCount > 0 ? "\(store.findActive)/\(store.findCount)" : (store.findQuery.isEmpty ? "" : "0/0"))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 34)
+            Button { store.find(step: -1) } label: { Image(systemName: "chevron.up").font(.system(size: 11)) }
+                .buttonStyle(.borderless)
+                .disabled(store.findCount == 0)
+            Button { store.find(step: 1) } label: { Image(systemName: "chevron.down").font(.system(size: 11)) }
+                .buttonStyle(.borderless)
+                .disabled(store.findCount == 0)
+            Button { store.closeFind() } label: { Image(systemName: "xmark").font(.system(size: 10)) }
+                .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.15), lineWidth: 1))
+        .shadow(radius: 4)
+    }
+
+    private var autofillBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "text.cursor")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text("Autofill:")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            ForEach(store.autofillItems) { item in
+                Button {
+                    store.applyAutofill(item.value)
+                } label: {
+                    Text(item.value)
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .shadow(radius: 3)
     }
 
     private var devToolsResizeHandle: some View {

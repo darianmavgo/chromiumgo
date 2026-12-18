@@ -78,6 +78,11 @@ func (s *Store) migrate() error {
 			PRIMARY KEY (name, value)
 		);
 		CREATE INDEX IF NOT EXISTS idx_autofill_name ON autofill(name, count DESC, last_used DESC);
+		CREATE TABLE IF NOT EXISTS bookmarks (
+			url     TEXT PRIMARY KEY,
+			title   TEXT NOT NULL,
+			created INTEGER NOT NULL
+		);
 	`)
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)

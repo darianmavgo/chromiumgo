@@ -3,6 +3,7 @@ package css
 import (
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // Origin is a cascade origin. Author beats user-agent at the same importance.
@@ -99,6 +100,14 @@ const (
 	defaultMediaHeight = 800.0
 )
 
+var darkModeEnabled atomic.Bool
+
+// SetDarkMode switches @media (prefers-color-scheme: dark|light) evaluation.
+func SetDarkMode(on bool) { darkModeEnabled.Store(on) }
+
+// DarkMode reports whether prefers-color-scheme: dark is currently active.
+func DarkMode() bool { return darkModeEnabled.Load() }
+
 func mediaOK(s string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -165,6 +174,9 @@ func evalMediaFeature(expr string) bool {
 	}
 	switch name {
 	case "prefers-color-scheme":
+		if darkModeEnabled.Load() {
+			return val == "dark"
+		}
 		return val == "light"
 	case "forced-colors":
 		return val == "none"
