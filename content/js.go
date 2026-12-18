@@ -948,7 +948,11 @@ func (p *Page) hostCall(a []any) (any, error) {
 		resolvedURL := u.String()
 		reqPreview := previewText(string(bodyBytes), 2048)
 		start := time.Now()
-		p.Runtime.Begin()
+		rt := p.Runtime
+		if rt == nil {
+			return nil, nil
+		}
+		rt.Begin()
 		go func() {
 			res, err := p.fetcher.Do(ctx, fetch.Request{
 				Method: method,
@@ -957,8 +961,8 @@ func (p *Page) hostCall(a []any) (any, error) {
 				Body:   bodyBytes,
 			})
 			dur := time.Since(start)
-			p.Runtime.Post(func() {
-				defer p.Runtime.Done()
+			rt.Post(func() {
+				defer rt.Done()
 				if err != nil && (res == nil || len(res.Body) == 0) {
 					status := 0
 					if res != nil {

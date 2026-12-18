@@ -45,6 +45,8 @@ const (
 	propRowGap
 	propColumnGap
 	propGridTemplateCols
+	propGridTemplateAreas
+	propGridArea
 	propBorderRadius
 	propOverflow
 	propAspectRatio
@@ -76,10 +78,10 @@ const (
 	propBorderRightColor
 	propBorderBottomColor
 	propBorderLeftColor
-	propCount // must remain <= 64 for uint64 bitmask
+	propCount // must remain <= 128 for [2]uint64 bitmask
 )
 
-var _ [64 - propCount]struct{}
+var _ [128 - propCount]struct{}
 
 var propByName = map[string]propID{
 	"font-size":             propFontSize,
@@ -114,6 +116,8 @@ var propByName = map[string]propID{
 	"row-gap":               propRowGap,
 	"column-gap":            propColumnGap,
 	"grid-template-columns": propGridTemplateCols,
+	"grid-template-areas":   propGridTemplateAreas,
+	"grid-area":             propGridArea,
 	"border-radius":         propBorderRadius,
 	"overflow":              propOverflow,
 	"aspect-ratio":          propAspectRatio,
@@ -252,7 +256,7 @@ func preparseDecl(prop, val string) declParsed {
 		}
 	case propTransform:
 		dp.strVal = strings.TrimSpace(val)
-	case propGridTemplateCols:
+	case propGridTemplateCols, propGridTemplateAreas, propGridArea:
 		dp.strVal = strings.TrimSpace(val)
 	case propOverflow:
 		dp.strVal = "visible"

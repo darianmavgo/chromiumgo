@@ -89,7 +89,12 @@ func consumeAt(s string, i int, origin Origin, order *int, rules *[]Rule) int {
 	}
 	prelude := s[j:k]
 	body, after := readBlock(s, k)
-	if strings.EqualFold(name, "media") && mediaOK(prelude) {
+	switch strings.ToLower(name) {
+	case "media":
+		if mediaOK(prelude) {
+			*rules = append(*rules, Parse(body, origin, order)...)
+		}
+	case "layer", "supports":
 		*rules = append(*rules, Parse(body, origin, order)...)
 	}
 	return after
@@ -318,11 +323,21 @@ func expand(prop, val string, imp bool, order *int, out *[]Decl) {
 		"box-sizing", "position", "z-index", "top", "right", "bottom", "left",
 		"flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "flex-grow", "flex-shrink", "flex-basis", "order",
 		"gap", "column-gap", "row-gap",
-		"grid-template-columns", "border-radius", "overflow", "aspect-ratio", "object-fit",
+		"grid-template-columns", "grid-template-areas", "grid-area", "border-radius", "overflow", "aspect-ratio", "object-fit",
 		"font-size", "font-weight", "font-style", "font-family",
 		"text-align", "text-decoration", "line-height", "white-space",
 		"border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color":
 		emit(prop, val, imp, order, out)
+	case "grid-template":
+		rowsPart, colsPart, hasSlash := strings.Cut(val, "/")
+		if hasSlash {
+			if c := strings.TrimSpace(colsPart); c != "" {
+				emit("grid-template-columns", c, imp, order, out)
+			}
+		}
+		if areas := extractQuotedGridAreas(rowsPart); areas != "" {
+			emit("grid-template-areas", areas, imp, order, out)
+		}
 	case "flex":
 		low := strings.ToLower(strings.TrimSpace(val))
 		switch low {
@@ -620,3 +635,21 @@ func Inline(style string) []Decl {
 
 // SplitDecls splits a declaration list on top-level semicolons.
 func SplitDecls(s string) []string { return splitSemi(s) }
+
+func extractQuotedGridAreas(s string) string {
+	var out []string
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' || s[i] == '\'' {
+			q := s[i]
+			j := i + 1
+			for j < len(s) && s[j] != q {
+				j++
+			}
+			if j < len(s) {
+				out = append(out, `"`+s[i+1:j]+`"`)
+				i = j
+			}
+		}
+	}
+	return strings.Join(out, " ")
+}

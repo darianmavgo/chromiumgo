@@ -71,7 +71,9 @@ type Style struct {
 	Gap              float64
 	RowGap           float64
 	ColGap           float64
-	GridTemplateCols string
+	GridTemplateCols  string
+	GridTemplateAreas string
+	GridArea          string
 
 	Vars map[string]string
 }
@@ -100,7 +102,8 @@ func (a *Style) LayoutEqual(b *Style) bool {
 		a.JustifyContent == b.JustifyContent && a.AlignItems == b.AlignItems &&
 		a.FlexGrow == b.FlexGrow && a.FlexShrink == b.FlexShrink && a.FlexBasis == b.FlexBasis &&
 		a.Order == b.Order && a.Gap == b.Gap && a.RowGap == b.RowGap && a.ColGap == b.ColGap &&
-		a.GridTemplateCols == b.GridTemplateCols && a.AspectRatio == b.AspectRatio &&
+		a.GridTemplateCols == b.GridTemplateCols && a.GridTemplateAreas == b.GridTemplateAreas &&
+		a.GridArea == b.GridArea && a.AspectRatio == b.AspectRatio &&
 		a.Transform == b.Transform && a.Visibility == b.Visibility
 }
 
@@ -540,7 +543,7 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 	}
 
 	var wins [propCount]winner
-	var mask uint64
+	var mask [2]uint64
 	var customWins map[string]winner
 
 	consider := func(d Decl, origin Origin, spec [3]int, order int) {
@@ -573,10 +576,11 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			}
 			return
 		}
-		bit := uint64(1) << dp.id
-		if (mask&bit) == 0 || better(w, wins[dp.id]) {
+		word := dp.id >> 6
+		bit := uint64(1) << (dp.id & 63)
+		if (mask[word]&bit) == 0 || better(w, wins[dp.id]) {
 			wins[dp.id] = w
-			mask |= bit
+			mask[word] |= bit
 		}
 	}
 
@@ -586,6 +590,22 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		}
 		for _, d := range r.Decls {
 			consider(d, r.Origin, r.Spec, d.Order)
+		}
+	}
+	// Legacy HTML presentational attributes (specificity 0,0,0, Author origin).
+	if bg := strings.TrimSpace(n.Get("bgcolor")); bg != "" {
+		consider(Decl{Prop: "background-color", Value: bg}, OriginAuthor, [3]int{0, 0, 0}, -2)
+	}
+	if n.Tag == "table" || n.Tag == "td" || n.Tag == "th" {
+		if wa := strings.TrimSpace(n.Get("width")); wa != "" {
+			if _, err := strconv.ParseFloat(wa, 64); err == nil {
+				wa += "px"
+			}
+			consider(Decl{Prop: "width", Value: wa}, OriginAuthor, [3]int{0, 0, 0}, -1)
+		}
+		if n.Tag == "table" && strings.EqualFold(strings.TrimSpace(n.Get("align")), "center") {
+			consider(Decl{Prop: "margin-left", Value: "auto"}, OriginAuthor, [3]int{0, 0, 0}, -1)
+			consider(Decl{Prop: "margin-right", Value: "auto"}, OriginAuthor, [3]int{0, 0, 0}, -1)
 		}
 	}
 	if inline := strings.TrimSpace(n.Get("style")); inline != "" {
@@ -607,7 +627,7 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 		st.Vars = ownVars
 	}
 
-	has := func(id propID) bool { return (mask & (uint64(1) << id)) != 0 }
+	has := func(id propID) bool { return (mask[id>>6] & (uint64(1) << (id & 63))) != 0 }
 	strVal := func(id propID) string {
 		w := wins[id]
 		if w.parsed.hasVar {
@@ -906,6 +926,22 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.GridTemplateCols = w.parsed.strVal
 		} else {
 			st.GridTemplateCols = strings.TrimSpace(strVal(propGridTemplateCols))
+		}
+	}
+	if has(propGridTemplateAreas) {
+		w := wins[propGridTemplateAreas]
+		if !w.parsed.hasVar {
+			st.GridTemplateAreas = w.parsed.strVal
+		} else {
+			st.GridTemplateAreas = strings.TrimSpace(strVal(propGridTemplateAreas))
+		}
+	}
+	if has(propGridArea) {
+		w := wins[propGridArea]
+		if !w.parsed.hasVar {
+			st.GridArea = w.parsed.strVal
+		} else {
+			st.GridArea = strings.TrimSpace(strVal(propGridArea))
 		}
 	}
 	if has(propBorderRadius) {

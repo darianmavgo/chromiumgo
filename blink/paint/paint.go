@@ -126,6 +126,12 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 	if b.Style != nil && b.Style.Opacity <= 0 {
 		return
 	}
+	if b.Style != nil && b.Style.Transform != "" {
+		tr := strings.ToLower(b.Style.Transform)
+		if strings.Contains(tr, "scale(0)") || strings.Contains(tr, "translatey(-100%") || strings.Contains(tr, "translatey(-200%") || strings.Contains(tr, "translatex(-100%") {
+			return
+		}
+	}
 	ownRad := boxRadius(b)
 	inView := b.H <= 0 || (b.Y+b.H >= p.minY && b.Y <= p.maxY)
 

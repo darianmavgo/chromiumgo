@@ -283,7 +283,7 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 
 	switch {
 	case (n.Tag == "input" || n.Tag == "textarea") && len(n.Children) == 0:
-		contentH = e.layoutInput(b, n, st, contentX, contentY, contentW)
+		contentH = e.layoutInput(b, n, st, contentX, contentY, contentW, specH, heightSet)
 	case st.Display == "table" || st.Display == "inline-table":
 		contentH = e.layoutTable(b, n, st, contentX, contentY, contentW, &absNodes)
 	case st.Display == "grid" || st.Display == "inline-grid":
@@ -629,7 +629,7 @@ func maxDescendantZ(b *Box) int {
 	return best
 }
 
-func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW float64) float64 {
+func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW, specH float64, heightSet bool) float64 {
 	inType := strings.ToLower(strings.TrimSpace(n.Get("type")))
 	if n == e.focused {
 		b.Focused = true
@@ -646,14 +646,28 @@ func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, conte
 	isPlaceholder := false
 	display := val
 	col := st.Color
+	isBtn := n.Tag == "input" && (inType == "submit" || inType == "button" || inType == "reset")
 	if display == "" {
-		display = n.Get("placeholder")
-		isPlaceholder = true
-		col = color.NRGBA{R: 138, G: 138, B: 146, A: 255}
+		if isBtn {
+			if inType == "reset" {
+				display = "Reset"
+			} else {
+				display = "Submit"
+			}
+		} else {
+			display = n.Get("placeholder")
+			isPlaceholder = true
+			col = color.NRGBA{R: 138, G: 138, B: 146, A: 255}
+		}
 	} else if n.Tag == "input" && inType == "password" {
 		display = strings.Repeat("•", utf8.RuneCountInString(val))
 	}
+	lineY := contentY
+	if n.Tag == "input" && heightSet && specH > strutH {
+		lineY = contentY + (specH-strutH)*0.5
+	}
 	caretOffset := 0.0
+	lineX := contentX
 	if display != "" && contentW > 0 {
 		// Clip display text to fit inside contentW.
 		var vis strings.Builder
@@ -668,13 +682,16 @@ func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, conte
 			w += rw
 		}
 		if vis.Len() > 0 {
+			if (isBtn || st.TextAlign == "center") && contentW > w {
+				lineX = contentX + (contentW-w)*0.5
+			}
 			b.Lines = []Line{{
-				Y:        contentY,
+				Y:        lineY,
 				H:        strutH,
-				Baseline: contentY + strutA,
+				Baseline: lineY + strutA,
 				Runs: []Run{{
 					Text:  vis.String(),
-					X:     contentX,
+					X:     lineX,
 					W:     w,
 					Face:  face,
 					Color: col,
@@ -687,8 +704,8 @@ func (e *engine) layoutInput(b *Box, n *dom.Node, st *css.Style, contentX, conte
 		}
 	}
 	if b.Focused {
-		b.CaretX = contentX + caretOffset
-		b.CaretY = contentY
+		b.CaretX = lineX + caretOffset
+		b.CaretY = lineY
 		b.CaretH = strutH
 	}
 	if n.Tag == "textarea" {
@@ -808,6 +825,11 @@ func (e *engine) layoutGrid(b *Box, n *dom.Node, st *css.Style, contentX, conten
 	}
 	rowGap := st.RowGap
 	colGap := st.ColGap
+	if st.GridTemplateAreas != "" {
+		if h, ok := e.layoutGridAreas(b, st, items, contentX, contentY, contentW, rowGap, colGap); ok {
+			return h
+		}
+	}
 	colWidths := resolveGridCols(st.GridTemplateCols, contentW, colGap)
 	ncols := len(colWidths)
 	colX := make([]float64, ncols)
@@ -837,6 +859,150 @@ func (e *engine) layoutGrid(b *Box, n *dom.Node, st *css.Style, contentX, conten
 		}
 	}
 	return cy - contentY
+}
+
+// layoutGridAreas lays out grid items according to CSS grid-template-areas and grid-area.
+func (e *engine) layoutGridAreas(b *Box, st *css.Style, items []*dom.Node, contentX, contentY, contentW, rowGap, colGap float64) (float64, bool) {
+	var rows [][]string
+	s := st.GridTemplateAreas
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' || s[i] == '\'' {
+			q := s[i]
+			j := i + 1
+			for j < len(s) && s[j] != q {
+				j++
+			}
+			if j < len(s) {
+				toks := strings.Fields(s[i+1 : j])
+				if len(toks) > 0 {
+					rows = append(rows, toks)
+				}
+				i = j
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return 0, false
+	}
+	ncols := 0
+	for _, r := range rows {
+		if len(r) > ncols {
+			ncols = len(r)
+		}
+	}
+	if ncols == 0 {
+		return 0, false
+	}
+	type areaRect struct {
+		r0, c0, r1, c1 int
+	}
+	areas := map[string]areaRect{}
+	for r, row := range rows {
+		for c, name := range row {
+			if name == "" || name == "." || strings.Trim(name, ".") == "" {
+				continue
+			}
+			if cur, ok := areas[name]; ok {
+				if r < cur.r0 {
+					cur.r0 = r
+				}
+				if c < cur.c0 {
+					cur.c0 = c
+				}
+				if r > cur.r1 {
+					cur.r1 = r
+				}
+				if c > cur.c1 {
+					cur.c1 = c
+				}
+				areas[name] = cur
+			} else {
+				areas[name] = areaRect{r0: r, c0: c, r1: r, c1: c}
+			}
+		}
+	}
+	if len(areas) == 0 {
+		return 0, false
+	}
+
+	colWidths := resolveGridCols(st.GridTemplateCols, contentW, colGap)
+	if len(colWidths) != ncols {
+		w := (contentW - colGap*float64(ncols-1)) / float64(ncols)
+		if w < 1 {
+			w = 1
+		}
+		colWidths = make([]float64, ncols)
+		for i := range colWidths {
+			colWidths[i] = w
+		}
+	}
+	colX := make([]float64, ncols)
+	cx := contentX
+	for i, w := range colWidths {
+		colX[i] = cx
+		cx += w + colGap
+	}
+
+	type placedItem struct {
+		node *dom.Node
+		rect areaRect
+	}
+	byRow := make([][]placedItem, len(rows))
+	var unplaced []*dom.Node
+	matchedAny := false
+	for _, it := range items {
+		cst := e.style(it)
+		areaName := strings.TrimSpace(cst.GridArea)
+		if idx := strings.IndexByte(areaName, '/'); idx >= 0 {
+			areaName = strings.TrimSpace(areaName[:idx])
+		}
+		if ar, ok := areas[areaName]; ok {
+			byRow[ar.r0] = append(byRow[ar.r0], placedItem{node: it, rect: ar})
+			matchedAny = true
+		} else {
+			unplaced = append(unplaced, it)
+		}
+	}
+	if !matchedAny {
+		return 0, false
+	}
+
+	cy := contentY
+	for r := 0; r < len(rows); r++ {
+		if len(byRow[r]) == 0 {
+			continue
+		}
+		rowMaxH := 0.0
+		for _, pi := range byRow[r] {
+			w := 0.0
+			for c := pi.rect.c0; c <= pi.rect.c1 && c < ncols; c++ {
+				w += colWidths[c]
+				if c > pi.rect.c0 {
+					w += colGap
+				}
+			}
+			child := e.layoutBlock(pi.node, colX[pi.rect.c0], cy, w, -1)
+			if child == nil {
+				continue
+			}
+			b.Children = append(b.Children, child)
+			if chH := child.Margin[0] + child.H + child.Margin[2]; chH > rowMaxH {
+				rowMaxH = chH
+			}
+		}
+		cy += rowMaxH
+		if r+1 < len(rows) {
+			cy += rowGap
+		}
+	}
+	for _, it := range unplaced {
+		child := e.layoutBlock(it, contentX, cy, contentW, -1)
+		if child != nil {
+			b.Children = append(b.Children, child)
+			cy += child.Margin[0] + child.H + child.Margin[2] + rowGap
+		}
+	}
+	return cy - contentY, true
 }
 
 // resolveGridCols resolves CSS grid-template-columns into pixel widths.
@@ -1722,7 +1888,9 @@ func (e *engine) layoutTable(b *Box, n *dom.Node, st *css.Style, contentX, conte
 		return 0
 	}
 
-	// Determine column widths: respect explicit single-column widths, distribute remainder evenly.
+	// Determine column widths: respect explicit single-column widths, shrink-wrap
+	// narrow intrinsic columns (e.g. rank numbers or icon cells), and distribute
+	// remaining width proportionally across wider columns.
 	colW := make([]float64, maxCols)
 	fixed := make([]bool, maxCols)
 	usedW := 0.0
@@ -1745,18 +1913,76 @@ func (e *engine) layoutTable(b *Box, n *dom.Node, st *css.Style, contentX, conte
 		}
 	}
 	if remCols := maxCols - fixedCount; remCols > 0 {
-		remW := contentW - usedW
-		if remW < float64(remCols)*20 {
-			remW = contentW / float64(maxCols) * float64(remCols)
-		}
-		each := remW / float64(remCols)
-		for i := 0; i < maxCols; i++ {
-			if !fixed[i] {
-				colW[i] = each
+		// Measure intrinsic max text/image width for unfixed columns.
+		prefW := make([]float64, maxCols)
+		for _, row := range grid {
+			col := 0
+			for _, item := range row {
+				if item.colSpan == 1 && col < maxCols && !fixed[col] {
+					cst := e.style(item.node)
+					pr, _ := css.Resolve(cst.Padding[1], cst.FontSize, contentW)
+					pl, _ := css.Resolve(cst.Padding[3], cst.FontSize, contentW)
+					pad := pr + pl + cst.BorderWidth[1] + cst.BorderWidth[3] + 8
+					txt := strings.TrimSpace(item.node.TextContent())
+					face := e.fonts.Face(cst.FontFamily, cst.FontSize, cst.FontWeight, cst.FontStyle == "italic")
+					w := pad
+					if txt != "" {
+						w += face.Measure(txt)
+					} else {
+						w += 14
+					}
+					if w > prefW[col] {
+						prefW[col] = w
+					}
+				}
+				col += item.colSpan
 			}
 		}
-	} else if usedW > contentW && usedW > 0 {
-		scale := contentW / usedW
+		equalShare := (contentW - usedW) / float64(remCols)
+		if equalShare < 20 {
+			equalShare = contentW / float64(maxCols)
+		}
+		// Lock any column whose natural content fits comfortably inside an equal share,
+		// as long as at least one flexible column remains to absorb extra width.
+		flexCols := 0
+		for i := 0; i < maxCols; i++ {
+			if !fixed[i] && prefW[i] >= equalShare {
+				flexCols++
+			}
+		}
+		if flexCols > 0 {
+			for i := 0; i < maxCols; i++ {
+				if !fixed[i] && prefW[i] > 0 && prefW[i] < equalShare {
+					w := prefW[i]
+					if w < 16 {
+						w = 16
+					}
+					colW[i] = w
+					fixed[i] = true
+					usedW += w
+					fixedCount++
+				}
+			}
+		}
+		if rem := maxCols - fixedCount; rem > 0 {
+			remW := contentW - usedW
+			if remW < float64(rem)*20 {
+				remW = contentW / float64(maxCols) * float64(rem)
+			}
+			each := remW / float64(rem)
+			for i := 0; i < maxCols; i++ {
+				if !fixed[i] {
+					colW[i] = each
+				}
+			}
+		}
+	}
+	totalW := 0.0
+	for _, w := range colW {
+		totalW += w
+	}
+	if totalW > contentW && totalW > 0 {
+		scale := contentW / totalW
 		for i := range colW {
 			colW[i] *= scale
 		}
@@ -2030,7 +2256,7 @@ func (e *engine) wrapLines(nodes []*dom.Node, block *css.Style, x, y, maxW, cbH 
 		lines = append(lines, cur)
 		cur = built{ascent: strutA, descent: strutD, height: strutH}
 	}
-	for _, a := range atoms {
+	for i, a := range atoms {
 		switch a.kind {
 		case atomBreak:
 			flush()
@@ -2044,8 +2270,15 @@ func (e *engine) wrapLines(nodes []*dom.Node, block *css.Style, x, y, maxW, cbH 
 			}
 			cur.add(Run{Text: " ", X: 0, W: a.advance, Face: a.face, Color: a.st.Color, Node: a.node}, a.advance, a.face, 0)
 		case atomWord:
-			if cur.width > 0 && cur.width+a.advance > limit {
-				flush()
+			// Keep consecutive word atoms with no intervening space (e.g. "<a>desktops</a>,") together.
+			if i == 0 || atoms[i-1].kind != atomWord {
+				clusterW := a.advance
+				for j := i + 1; j < len(atoms) && atoms[j].kind == atomWord; j++ {
+					clusterW += atoms[j].advance
+				}
+				if cur.width > 0 && cur.width+clusterW > limit {
+					flush()
+				}
 			}
 			cur.add(Run{Text: a.text, W: a.advance, Face: a.face, Color: a.st.Color, Node: a.node}, a.advance, a.face, 0)
 		case atomImage:
@@ -2220,6 +2453,11 @@ func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
 	if text == "" {
 		return
 	}
+	if lowFam := strings.ToLower(st.FontFamily); strings.Contains(lowFam, "material icon") || strings.Contains(lowFam, "material symbol") {
+		if glyph, ok := materialIconGlyph(strings.TrimSpace(text)); ok {
+			text = glyph
+		}
+	}
 	face := e.fonts.Face(st.FontFamily, st.FontSize, st.FontWeight, st.FontStyle == "italic")
 	if st.WhiteSpace == "pre" {
 		start := 0
@@ -2271,4 +2509,50 @@ func (e *engine) appendText(text string, st *css.Style, out *[]atom) {
 	if inSpace {
 		emitSpace()
 	}
+}
+
+var materialIconMap = map[string]string{
+	"arrow_drop_down": "v",
+	"arrow_drop_up":   "^",
+	"expand_more":     "v",
+	"expand_less":     "^",
+	"chevron_right":   "›",
+	"chevron_left":    "‹",
+	"navigate_next":   "›",
+	"navigate_before": "‹",
+	"arrow_forward":   "→",
+	"arrow_back":      "←",
+	"close":           "×",
+	"clear":           "×",
+	"check":           "✓",
+	"done":            "✓",
+	"search":          "Q",
+	"menu":            "≡",
+	"more_vert":       ":",
+	"more_horiz":      "…",
+	"open_in_new":     "↗",
+	"launch":          "↗",
+	"content_copy":    "[]",
+	"info":            "i",
+	"info_outline":    "i",
+	"help":            "?",
+	"help_outline":    "?",
+	"warning":         "!",
+	"error":           "×",
+	"star":            "*",
+	"star_border":     "*",
+	"favorite":        "♥",
+	"home":            "H",
+	"settings":        "*",
+	"add":             "+",
+	"remove":          "−",
+	"edit":            "/",
+	"delete":          "×",
+	"link":            "#",
+	"code":            "</>",
+}
+
+func materialIconGlyph(name string) (string, bool) {
+	g, ok := materialIconMap[strings.ToLower(name)]
+	return g, ok
 }

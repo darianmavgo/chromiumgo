@@ -14,6 +14,7 @@ var (
 	reExportDecl     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s+(async\s+function|function|class|const|let|var)\b`)
 	reExportList     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s*\{[^}]*\}(\s*from\s*['"][^'"]+['"])?\s*;?`)
 	reExportStar     = coregex.MustCompile(`(?m)(^|[;}\n])\s*export\s*\*\s*(as\s+\w+\s*)?from\s*['"][^'"]+['"]\s*;?`)
+	reImportMeta     = coregex.MustCompile(`\bimport\.meta\b`)
 )
 
 // transformESModule rewrites top-level ES module import/export syntax (both
@@ -27,6 +28,7 @@ func transformESModule(code string) string {
 	s = reExportDecl.ReplaceAllString(s, "$1 $2")
 	s = reExportDefNamed.ReplaceAllString(s, "$1 $2")
 	s = reExportDef.ReplaceAllString(s, "$1 var __default_export__ = ")
+	s = reImportMeta.ReplaceAllString(s, `({url:(typeof location!=="undefined"?location.href:"")})`)
 	if strings.TrimSpace(s) == "" {
 		return ""
 	}
