@@ -42,8 +42,10 @@ type Options struct {
 	Store               *store.Store  // optional persistent profile store for origin localStorage
 	NoJS                bool          // disable JavaScript execution
 	Settle              time.Duration // virtual clock settle duration after load
-	SkipExternalScripts bool          // run inline scripts without fetching external src
-	WallClock           bool          // use real wall clock for performance.now() instead of virtual clock
+	SkipExternalScripts bool                                // run inline scripts without fetching external src
+	WallClock           bool                                // use real wall clock for performance.now() instead of virtual clock
+	ParentPostMessage   func(dataJSON, targetOrigin string) // optional cross-frame postMessage callback for iframe sub-realms
+	IframeDepth         int                                 // nesting guard for sub-frame loading
 }
 
 // Result is a rasterized page.
@@ -107,6 +109,8 @@ type Page struct {
 	esmLoaded           map[string]bool
 	esmBase             string
 	importMap           map[string]string
+	parentPostMessage   func(dataJSON, targetOrigin string)
+	iframeDepth         int
 }
 
 // Render loads raw (an http(s) URL, a file URL, or a filesystem path) and
@@ -251,6 +255,8 @@ func LoadHTMLWithOptions(ctx context.Context, pageURL, markup string, opt Option
 		viewportH:           vh,
 		skipExternalScripts: opt.SkipExternalScripts,
 		wallClock:           opt.WallClock,
+		parentPostMessage:   opt.ParentPostMessage,
+		iframeDepth:         opt.IframeDepth,
 	}
 	if t := doc.First("title"); t != nil {
 		out.Title = strings.Join(strings.Fields(t.TextContent()), " ")

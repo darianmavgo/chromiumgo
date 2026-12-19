@@ -952,6 +952,17 @@ func (p *Page) hostCall(a []any) (any, error) {
 			}
 		}
 		return nil, nil
+	case "hasParent":
+		return p.parentPostMessage != nil, nil
+	case "parentPostMessage":
+		if p.parentPostMessage != nil && len(a) > 1 {
+			targetOrigin := "*"
+			if len(a) > 2 && a[2] != nil {
+				targetOrigin = fmt.Sprint(a[2])
+			}
+			p.parentPostMessage(fmt.Sprint(a[1]), targetOrigin)
+		}
+		return nil, nil
 	case "idbStores":
 		if p.store != nil && p.origin != "" && len(a) > 1 {
 			if list, err := p.store.IDBStores(p.ctxOrBG(), p.origin, fmt.Sprint(a[1])); err == nil {
@@ -1651,25 +1662,84 @@ func (p *Page) handleIframeResource(n *dom.Node) {
 		p.Runtime.Post(fireLoad)
 		return
 	}
-	sameOrigin := p.Base != nil && strings.EqualFold(u.Scheme, p.Base.Scheme) && strings.EqualFold(u.Host, p.Base.Host)
 	targetURL := u.String()
+	iframeOrigin := u.Scheme + "://" + u.Host
+	parentOrigin := p.origin
 	ctx := p.ctxOrBG()
-	p.Runtime.Begin()
+	start := time.Now()
+	rt := p.Runtime
+	rt.Begin()
 	go func() {
 		res, err := p.fetcher.Get(ctx, targetURL)
-		p.Runtime.Post(func() {
-			defer p.Runtime.Done()
-			if err == nil && res != nil && sameOrigin && len(res.Body) > 0 {
-				if subDoc, perr := dom.ParseString(string(res.Body)); perr == nil {
-					subDoc.Walk(func(s *dom.Node) {
-						if isExecutableScript(s) && strings.TrimSpace(s.Get("src")) == "" {
-							if body := strings.TrimSpace(s.TextContent()); body != "" {
-								_ = p.Runtime.Eval(body, "iframe-src")
-							}
-						}
-					})
-				}
+		dur := time.Since(start)
+		if err != nil || res == nil {
+			errMsg := ""
+			if err != nil {
+				errMsg = err.Error()
 			}
+			rt.Post(func() {
+				defer rt.Done()
+				p.AddNetwork(NetworkEntry{
+					Kind:       "iframe",
+					Method:     http.MethodGet,
+					URL:        targetURL,
+					DurationMS: dur.Milliseconds(),
+					Error:      errMsg,
+				})
+				fireLoad()
+			})
+			return
+		}
+		finalURL := targetURL
+		if res.URL != "" {
+			finalURL = res.URL
+			if fu, uerr := url.Parse(finalURL); uerr == nil && fu.Scheme != "" && fu.Host != "" {
+				iframeOrigin = fu.Scheme + "://" + fu.Host
+			}
+		}
+		rt.Post(func() {
+			p.AddNetwork(NetworkEntry{
+				Kind:       "iframe",
+				Method:     http.MethodGet,
+				URL:        finalURL,
+				Status:     res.StatusCode,
+				DurationMS: dur.Milliseconds(),
+				Bytes:      len(res.Body),
+			})
+		})
+		if p.iframeDepth < 2 && len(res.Body) > 0 {
+			subCtx, subCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			subPage, serr := LoadHTMLWithOptions(subCtx, finalURL, string(res.Body), Options{
+				ViewportWidth:  300,
+				ViewportHeight: 150,
+				Fetcher:        p.fetcher,
+				Store:          p.store,
+				Settle:         150 * time.Millisecond,
+				IframeDepth:    p.iframeDepth + 1,
+				ParentPostMessage: func(dataJSON, targetOrigin string) {
+					if targetOrigin != "*" && targetOrigin != "" && parentOrigin != "" && !strings.EqualFold(targetOrigin, parentOrigin) {
+						return
+					}
+					origJSON, _ := json.Marshal(iframeOrigin)
+					rt.Post(func() {
+						src := fmt.Sprintf(`(function(){
+							var d = null;
+							try { d = JSON.parse(%s); } catch(_) {}
+							var el = __wrap(%d);
+							var ev = new MessageEvent("message", { data: d, origin: %s, source: el ? el.contentWindow : null });
+							window.dispatchEvent(ev);
+						})();`, strconv.Quote(dataJSON), id, string(origJSON))
+						_, _ = rt.VM().Eval(src, 0)
+					})
+				},
+			})
+			subCancel()
+			if serr == nil && subPage != nil {
+				subPage.Close()
+			}
+		}
+		rt.Post(func() {
+			defer rt.Done()
 			fireLoad()
 		})
 	}()

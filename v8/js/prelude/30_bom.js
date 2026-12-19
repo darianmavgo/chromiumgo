@@ -991,6 +991,17 @@
   define(g, "postMessage", (data, targetOrigin) => {
     setTimeout(() => g.dispatchEvent(new MessageEvent("message", { data, origin: targetOrigin || g.location.origin, source: g })), 0);
   });
+  if (host("hasParent")) {
+    const parentWin = {
+      postMessage(data, targetOrigin) {
+        let serialized = "null";
+        try { serialized = JSON.stringify(data === undefined ? null : data); } catch (_) { serialized = JSON.stringify(String(data)); }
+        host("parentPostMessage", serialized, String(targetOrigin || "*"));
+      },
+    };
+    define(g, "parent", parentWin);
+    define(g, "top", parentWin);
+  }
 
   // ---- Trusted Types (used heavily by Google Meet / Closure) --------------
   const policies = new Map();
