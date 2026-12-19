@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,17 +24,18 @@ func TestDevToolsRPCAndAttachSocket(t *testing.T) {
 	}))
 	defer httpSrv.Close()
 
-	// Use a short /tmp directory so the AF_UNIX path stays under macOS's 104-byte sun_path limit.
-	sockDir, err := os.MkdirTemp("/tmp", "cgo-dt-*")
+	// Use a short /tmp directory on Unix so the AF_UNIX path stays under macOS's 104-byte sun_path limit.
+	baseTmp := "/tmp"
+	if runtime.GOOS == "windows" {
+		baseTmp = ""
+	}
+	sockDir, err := os.MkdirTemp(baseTmp, "cgo-dt-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	sockPath := filepath.Join(sockDir, "dt.sock")
-	uiEnd, engEnd, err := uilink.Socketpair()
-	if err != nil {
-		t.Fatal(err)
-	}
+	uiEnd, engEnd := testPair(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

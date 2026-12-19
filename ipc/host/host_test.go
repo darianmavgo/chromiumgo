@@ -3,11 +3,14 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +20,18 @@ import (
 	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/store"
 )
+
+func testPair(t *testing.T) (io.ReadWriteCloser, io.ReadWriteCloser) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return net.Pipe()
+	}
+	u, e, err := uilink.Socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u, e
+}
 
 func TestHostServiceTabsOmniboxAndFrameBuffer(t *testing.T) {
 	srvHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -29,10 +44,7 @@ func TestHostServiceTabsOmniboxAndFrameBuffer(t *testing.T) {
 	}))
 	defer srvHTTP.Close()
 
-	uiEnd, engEnd, err := uilink.Socketpair()
-	if err != nil {
-		t.Fatal(err)
-	}
+	uiEnd, engEnd := testPair(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -145,25 +157,48 @@ func TestHostServiceTabsOmniboxAndFrameBuffer(t *testing.T) {
 
 func TestSpawnedEngineProcessOverInheritedFD(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "chromiumgo-engine")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", bin, "../../cmd/chromiumgo-engine")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build chromiumgo-engine: %v\n%s", err, out)
 	}
 
-	uiEnd, engEnd, err := uilink.Socketpair()
-	if err != nil {
-		t.Fatal(err)
-	}
 	profDir := t.TempDir()
-	cmd := exec.Command(bin, "--ui-fd", "3", "--profile", profDir, "--width", "640", "--height", "480", "--scale", "1")
-	cmd.ExtraFiles = []*os.File{engEnd} // inherited as fd 3
-	if err := cmd.Start(); err != nil {
-		_ = uiEnd.Close()
+	var cmd *exec.Cmd
+	var uiEnd io.ReadWriteCloser
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command(bin, "--ui-stdio", "--devtools-sock", "none", "--profile", profDir, "--width", "640", "--height", "480", "--scale", "1")
+		inPipe, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		outPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		uiEnd = uilink.WrapPipes(outPipe, inPipe)
+	} else {
+		var engEnd *os.File
+		var err error
+		uiEnd, engEnd, err = uilink.Socketpair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd = exec.Command(bin, "--ui-fd", "3", "--profile", profDir, "--width", "640", "--height", "480", "--scale", "1")
+		cmd.ExtraFiles = []*os.File{engEnd} // inherited as fd 3
+		if err := cmd.Start(); err != nil {
+			_ = uiEnd.Close()
+			_ = engEnd.Close()
+			t.Fatal(err)
+		}
 		_ = engEnd.Close()
-		t.Fatal(err)
 	}
-	_ = engEnd.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -229,10 +264,7 @@ func TestIPCSetUserAgentReportsToServer(t *testing.T) {
 	}
 	defer st.Close()
 
-	uiEnd, engEnd, err := uilink.Socketpair()
-	if err != nil {
-		t.Fatal(err)
-	}
+	uiEnd, engEnd := testPair(t)
 	defer uiEnd.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
