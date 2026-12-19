@@ -82,6 +82,20 @@ try {
             $extra = if ($Rest.Count -gt 1) { $Rest[1..($Rest.Count - 1)] } else { @() }
             & "$Root\$UictlBin" --engine "$Root\$EngineBin" --url $url @extra
         }
+        "audit" {
+            $urls = if ($Rest -and $Rest.Count -gt 0) { $Rest } else {
+                @("https://accounts.google.com", "https://www.google.com", "https://meet.google.com", "https://mail.google.com")
+            }
+            $env:CGO_ENABLED = "0"
+            New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+            go build -o $EngineBin ./cmd/chromiumgo-engine
+            go build -o $UictlBin ./cmd/chromiumgo-uictl
+            foreach ($u in $urls) {
+                Write-Host "=== AUDIT $u ===" -ForegroundColor Cyan
+                $out = & "$Root\$UictlBin" --engine "$Root\$EngineBin" --url $u --console --network --wait 2s 2>&1
+                $out | Where-Object { $_ -match '^tab #|\[error\]|\[warn\]| (4\d\d|5\d\d|0) |Uncaught|TypeError|ReferenceError' } | ForEach-Object { Write-Host $_ }
+            }
+        }
         "test" {
             $env:CGO_ENABLED = "0"
             go build ./...

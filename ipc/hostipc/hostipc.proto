@@ -107,3 +107,16 @@ message InputScrollParams {
   double dx = 1;
   double dy = 2;
 }
+
+message InputKeyParams {
+  string name = 1;
+  string rune = 2;
+  bool ctrl = 3;
+  bool alt = 4;
+  bool shift = 5;
+  bool meta = 6;
+}
+
+message InputPasteParams {
+  string text = 1;
+}

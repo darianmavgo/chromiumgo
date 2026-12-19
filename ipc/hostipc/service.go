@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/darianmavgo/chromiumgo/browser"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
@@ -407,6 +408,39 @@ func (s *Service) handlers() map[string]Handler {
 			}
 			if err := s.do(ctx, func() {
 				s.session.Scroll(p.DY)
+			}); err != nil {
+				_ = st.ReplyError(err)
+				return
+			}
+			_ = st.Reply((&OKResult{Ok: true}).MarshalVT())
+		},
+		"input.key": func(ctx context.Context, st *Stream) {
+			var p InputKeyParams
+			if err := p.UnmarshalVT(st.Params); err != nil {
+				_ = st.ReplyError(err)
+				return
+			}
+			var r rune
+			if p.Rune != "" {
+				r, _ = utf8.DecodeRuneInString(p.Rune)
+			}
+			k := browser.Key{Rune: r, Name: p.Name, Ctrl: p.Ctrl, Alt: p.Alt, Shift: p.Shift, Meta: p.Meta}
+			if err := s.do(ctx, func() {
+				s.session.KeyPress(k)
+			}); err != nil {
+				_ = st.ReplyError(err)
+				return
+			}
+			_ = st.Reply((&OKResult{Ok: true}).MarshalVT())
+		},
+		"input.paste": func(ctx context.Context, st *Stream) {
+			var p InputPasteParams
+			if err := p.UnmarshalVT(st.Params); err != nil {
+				_ = st.ReplyError(err)
+				return
+			}
+			if err := s.do(ctx, func() {
+				s.session.Paste(p.Text)
 			}); err != nil {
 				_ = st.ReplyError(err)
 				return

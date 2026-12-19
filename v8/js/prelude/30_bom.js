@@ -862,13 +862,54 @@
   });
   define(g, "__fontFaceSet", fontFaceSet);
   define(g, "FontFace", class FontFace { constructor(f, s, d) { this.family = f; this.source = s; this.descriptors = d; this.status = "loaded"; this.loaded = Promise.resolve(this); } load() { return this.loaded; } });
-  class CSSStyleSheet {
-    constructor() { this.cssRules = []; this.rules = this.cssRules; this.disabled = false; this.href = null; }
-    insertRule(rule, idx = 0) { this.cssRules.splice(idx, 0, { cssText: String(rule) }); return idx; }
+  class CSSRule {
+    constructor(cssText = "", type = 0) { this.cssText = String(cssText); this.type = type; this.parentRule = null; this.parentStyleSheet = null; }
+  }
+  CSSRule.STYLE_RULE = 1;
+  CSSRule.IMPORT_RULE = 3;
+  CSSRule.MEDIA_RULE = 4;
+  CSSRule.FONT_FACE_RULE = 5;
+  CSSRule.PAGE_RULE = 6;
+  CSSRule.KEYFRAMES_RULE = 7;
+  CSSRule.KEYFRAME_RULE = 8;
+  CSSRule.SUPPORTS_RULE = 12;
+  class CSSStyleRule extends CSSRule {
+    constructor(cssText = "") {
+      super(cssText, 1);
+      const brace = this.cssText.indexOf("{");
+      this.selectorText = brace >= 0 ? this.cssText.slice(0, brace).trim() : "";
+      this.style = { cssText: brace >= 0 ? this.cssText.slice(brace + 1).replace(/\}\s*$/, "").trim() : "" };
+    }
+  }
+  class CSSGroupingRule extends CSSRule {
+    constructor(cssText = "", type = 0) { super(cssText, type); this.cssRules = []; }
+    insertRule(rule, idx = 0) { const r = new CSSStyleRule(rule); this.cssRules.splice(idx, 0, r); return idx; }
     deleteRule(idx) { this.cssRules.splice(idx, 1); }
-    replaceSync(text) { this.cssRules = [{ cssText: String(text) }]; }
+  }
+  class CSSMediaRule extends CSSGroupingRule { constructor(t = "") { super(t, 4); this.media = { mediaText: "" }; } }
+  class CSSSupportsRule extends CSSGroupingRule { constructor(t = "") { super(t, 12); this.conditionText = ""; } }
+  class CSSImportRule extends CSSRule { constructor(t = "") { super(t, 3); this.href = ""; } }
+  class CSSFontFaceRule extends CSSRule { constructor(t = "") { super(t, 5); this.style = {}; } }
+  class CSSKeyframesRule extends CSSRule { constructor(t = "") { super(t, 7); this.name = ""; this.cssRules = []; } }
+  class CSSKeyframeRule extends CSSRule { constructor(t = "") { super(t, 8); this.keyText = ""; this.style = {}; } }
+  class StyleSheet { constructor() { this.disabled = false; this.href = null; this.title = null; this.type = "text/css"; } }
+  class CSSStyleSheet extends StyleSheet {
+    constructor() { super(); this.cssRules = []; this.rules = this.cssRules; }
+    insertRule(rule, idx = 0) { const r = new CSSStyleRule(rule); r.parentStyleSheet = this; this.cssRules.splice(idx, 0, r); return idx; }
+    deleteRule(idx) { this.cssRules.splice(idx, 1); }
+    replaceSync(text) { this.cssRules = [new CSSStyleRule(text)]; this.rules = this.cssRules; }
     replace(text) { this.replaceSync(text); return Promise.resolve(this); }
   }
+  define(g, "CSSRule", CSSRule);
+  define(g, "CSSStyleRule", CSSStyleRule);
+  define(g, "CSSGroupingRule", CSSGroupingRule);
+  define(g, "CSSMediaRule", CSSMediaRule);
+  define(g, "CSSSupportsRule", CSSSupportsRule);
+  define(g, "CSSImportRule", CSSImportRule);
+  define(g, "CSSFontFaceRule", CSSFontFaceRule);
+  define(g, "CSSKeyframesRule", CSSKeyframesRule);
+  define(g, "CSSKeyframeRule", CSSKeyframeRule);
+  define(g, "StyleSheet", StyleSheet);
   define(g, "CSSStyleSheet", CSSStyleSheet);
   const sheetMap = new WeakMap();
   define(g, "__sheetFor", (el) => {

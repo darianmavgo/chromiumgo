@@ -675,3 +675,90 @@ func (m *InputScrollParams) UnmarshalVT(b []byte) error {
 	}
 	return nil
 }
+
+type InputKeyParams struct {
+	Name  string
+	Rune  string
+	Ctrl  bool
+	Alt   bool
+	Shift bool
+	Meta  bool
+}
+
+func (m *InputKeyParams) UnmarshalVT(b []byte) error {
+	for len(b) > 0 {
+		f, wt, rest, err := consumeTag(b)
+		if err != nil {
+			return err
+		}
+		switch {
+		case f == 1 && wt == wireBytes:
+			v, r, err := consumeBytes(rest)
+			if err != nil {
+				return err
+			}
+			m.Name, b = string(v), r
+		case f == 2 && wt == wireBytes:
+			v, r, err := consumeBytes(rest)
+			if err != nil {
+				return err
+			}
+			m.Rune, b = string(v), r
+		case f == 3 && wt == wireVarint:
+			v, r, err := consumeVarint(rest)
+			if err != nil {
+				return err
+			}
+			m.Ctrl, b = v != 0, r
+		case f == 4 && wt == wireVarint:
+			v, r, err := consumeVarint(rest)
+			if err != nil {
+				return err
+			}
+			m.Alt, b = v != 0, r
+		case f == 5 && wt == wireVarint:
+			v, r, err := consumeVarint(rest)
+			if err != nil {
+				return err
+			}
+			m.Shift, b = v != 0, r
+		case f == 6 && wt == wireVarint:
+			v, r, err := consumeVarint(rest)
+			if err != nil {
+				return err
+			}
+			m.Meta, b = v != 0, r
+		default:
+			if b, err = skipField(rest, wt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type InputPasteParams struct {
+	Text string
+}
+
+func (m *InputPasteParams) UnmarshalVT(b []byte) error {
+	for len(b) > 0 {
+		f, wt, rest, err := consumeTag(b)
+		if err != nil {
+			return err
+		}
+		switch {
+		case f == 1 && wt == wireBytes:
+			v, r, err := consumeBytes(rest)
+			if err != nil {
+				return err
+			}
+			m.Text, b = string(v), r
+		default:
+			if b, err = skipField(rest, wt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

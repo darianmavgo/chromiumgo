@@ -100,6 +100,13 @@ namespace ChromiumGo.Win11
             _ms.Write(b, 0, b.Length);
         }
 
+        public void WriteBool(int field, bool v)
+        {
+            if (!v) return;
+            WriteTag(field, 0);
+            _ms.WriteByte(1);
+        }
+
         public void WriteInt32(int field, int v)
         {
             if (v == 0) return;
@@ -597,6 +604,8 @@ namespace ChromiumGo.Win11
                 _viewportHost.MouseMove += OnViewportMouseMove;
                 _viewportHost.MouseWheel += OnViewportMouseWheel;
                 _viewportHost.SizeChanged += OnViewportSizeChanged;
+                _viewportHost.PreviewTextInput += OnViewportTextInput;
+                _viewportHost.PreviewKeyDown += OnViewportKeyDown;
             }
 
             var newBox = _xamlRoot.FindName("omnibox") as TextBox;
@@ -745,6 +754,7 @@ namespace ChromiumGo.Win11
         private void OnViewportMouseDown(object sender, MouseButtonEventArgs e)
         {
             if (_client == null || _viewportHost == null) return;
+            _viewportHost.Focus();
             Point pt = e.GetPosition(_viewportHost);
             var w = new PbWriter();
             w.WriteDouble(1, pt.X);
@@ -752,6 +762,81 @@ namespace ChromiumGo.Win11
             w.WriteInt32(3, 0);
             byte[] payload = w.ToArray();
             ThreadPool.QueueUserWorkItem(_ => { try { _client.Call("input.click", payload); } catch { } });
+        }
+
+        private void SendKeyAsync(string name, string rune, bool ctrl, bool alt, bool shift)
+        {
+            if (_client == null) return;
+            var w = new PbWriter();
+            w.WriteString(1, name);
+            w.WriteString(2, rune);
+            w.WriteBool(3, ctrl);
+            w.WriteBool(4, alt);
+            w.WriteBool(5, shift);
+            byte[] payload = w.ToArray();
+            ThreadPool.QueueUserWorkItem(_ => { try { _client.Call("input.key", payload); } catch { } });
+        }
+
+        private void OnViewportTextInput(object sender, TextCompositionEventArgs e)
+        {
+            if (_client == null || string.IsNullOrEmpty(e.Text)) return;
+            if (e.Text.Length == 1 && e.Text[0] < 0x20) return; // handled in KeyDown
+            e.Handled = true;
+            foreach (char ch in e.Text)
+                SendKeyAsync("", ch.ToString(), false, false, false);
+        }
+
+        private void OnViewportKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_client == null) return;
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            bool alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+            if (ctrl && e.Key == Key.V)
+            {
+                try
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        string txt = Clipboard.GetText();
+                        var pw = new PbWriter();
+                        pw.WriteString(1, txt);
+                        byte[] pbytes = pw.ToArray();
+                        ThreadPool.QueueUserWorkItem(_ => { try { _client.Call("input.paste", pbytes); } catch { } });
+                        e.Handled = true;
+                    }
+                }
+                catch { }
+                return;
+            }
+
+            string name = null;
+            switch (e.Key)
+            {
+                case Key.Return: name = "Enter"; break;
+                case Key.Back: name = "Backspace"; break;
+                case Key.Delete: name = "Delete"; break;
+                case Key.Tab: name = "Tab"; break;
+                case Key.Escape: name = "Escape"; break;
+                case Key.Left: name = "ArrowLeft"; break;
+                case Key.Right: name = "ArrowRight"; break;
+                case Key.Up: name = "ArrowUp"; break;
+                case Key.Down: name = "ArrowDown"; break;
+                case Key.Home: name = "Home"; break;
+                case Key.End: name = "End"; break;
+                case Key.PageUp: name = "PageUp"; break;
+                case Key.PageDown: name = "PageDown"; break;
+                case Key.Space:
+                    e.Handled = true;
+                    SendKeyAsync(" ", " ", ctrl, alt, shift);
+                    return;
+            }
+            if (name != null)
+            {
+                e.Handled = true;
+                SendKeyAsync(name, "", ctrl, alt, shift);
+            }
         }
 
         private void OnViewportMouseMove(object sender, MouseEventArgs e)

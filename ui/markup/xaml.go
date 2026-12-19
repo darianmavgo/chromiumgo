@@ -192,8 +192,8 @@ func RenderXAML(state browser.StateSnapshot) string {
 		EscapeXAMLAttr(status))
 	b.WriteString(`  </Border>` + "\n")
 
-	// 4. Center viewport (fills remaining space)
-	b.WriteString(`  <Border x:Name="viewport_host" Background="#FFFFFF" ClipToBounds="True">` + "\n")
+	// 4. Center viewport (fills remaining space; Focusable so keyboard typing/paste routes to web page)
+	b.WriteString(`  <Border x:Name="viewport_host" Background="#FFFFFF" ClipToBounds="True" Focusable="True" FocusVisualStyle="{x:Null}">` + "\n")
 	b.WriteString(`    <Image x:Name="viewport_image" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top" SnapsToDevicePixels="True"/>` + "\n")
 	b.WriteString(`  </Border>` + "\n")
 
