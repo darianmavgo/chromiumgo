@@ -309,10 +309,18 @@ func fetchSite(req *http.Request) string {
 }
 
 func getFile(u *url.URL) (*Response, error) {
-	if u.Host != "" && u.Host != "localhost" {
-		return nil, fmt.Errorf("fetch: file host %q is not supported", u.Host)
-	}
 	path := u.Path
+	if u.Host != "" && u.Host != "localhost" {
+		// On Windows, "file://C:/path" parses the drive letter as u.Host ("C:").
+		if len(u.Host) == 2 && u.Host[1] == ':' && ((u.Host[0] >= 'A' && u.Host[0] <= 'Z') || (u.Host[0] >= 'a' && u.Host[0] <= 'z')) {
+			path = u.Host + path
+		} else {
+			return nil, fmt.Errorf("fetch: file host %q is not supported", u.Host)
+		}
+	} else if len(path) >= 3 && path[0] == '/' && path[2] == ':' && ((path[1] >= 'A' && path[1] <= 'Z') || (path[1] >= 'a' && path[1] <= 'z')) {
+		// Standard "file:///C:/path" has a leading slash before the Windows drive letter.
+		path = path[1:]
+	}
 	if path == "" {
 		return nil, errors.New("fetch: empty file url")
 	}

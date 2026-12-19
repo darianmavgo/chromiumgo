@@ -19,7 +19,7 @@ func TestFileURL(t *testing.T) {
 	if err := os.WriteFile(path, []byte("<p>hi</p>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := New().Get(context.Background(), "file://"+path)
+	res, err := New().Get(context.Background(), "file://"+filepath.ToSlash(path))
 	if err != nil {
 		t.Fatal(err)
 	}

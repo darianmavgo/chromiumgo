@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -82,6 +83,33 @@ func main() {
 			fail(fmt.Errorf("attach %s: %w (is ChromiumGo running?)", p, derr))
 		}
 		rw = conn
+	} else if runtime.GOOS == "windows" {
+		args := []string{"--ui-stdio", "--devtools-sock", "none"}
+		if *profile != "" {
+			args = append(args, "--profile", *profile)
+		}
+		if *userAgent != "" {
+			args = append(args, "--user-agent", *userAgent)
+		}
+		if *urlStr != "" {
+			args = append(args, "--url", *urlStr)
+		}
+		cmd = exec.Command(*enginePath, args...)
+		stdinPipe, perr := cmd.StdinPipe()
+		if perr != nil {
+			fail(perr)
+		}
+		stdoutPipe, perr := cmd.StdoutPipe()
+		if perr != nil {
+			fail(perr)
+		}
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			_ = stdinPipe.Close()
+			_ = stdoutPipe.Close()
+			fail(err)
+		}
+		rw = uilink.WrapPipes(stdoutPipe, stdinPipe)
 	} else {
 		uiEnd, engEnd, serr := uilink.Socketpair()
 		if serr != nil {

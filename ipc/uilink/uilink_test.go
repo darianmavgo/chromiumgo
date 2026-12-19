@@ -4,14 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"runtime"
 	"testing"
 	"time"
 )
 
 func TestUILinkSocketpairProtocol(t *testing.T) {
-	uiEnd, engEnd, err := Socketpair()
-	if err != nil {
-		t.Fatal(err)
+	var uiEnd, engEnd io.ReadWriteCloser
+	if runtime.GOOS == "windows" {
+		c1, c2 := net.Pipe()
+		uiEnd, engEnd = c1, c2
+	} else {
+		var err error
+		uiEnd, engEnd, err = Socketpair()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	notices := make(chan Notice, 8)
 	srv := &Server{

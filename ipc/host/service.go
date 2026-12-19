@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/darianmavgo/chromiumgo/ipc/uilink"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/store"
+	"github.com/darianmavgo/chromiumgo/ui/markup"
 )
 
 // Options configures a browser host Service.
@@ -338,6 +341,69 @@ func (s *Service) handlers() map[string]uilink.Handler {
 				return nil, err
 			}
 			return snap, nil
+		},
+		MethodUIView: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p UIViewParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			format := strings.ToLower(strings.TrimSpace(p.Format))
+			if format == "" {
+				format = "xaml"
+			}
+			var snap browser.StateSnapshot
+			if err := s.do(ctx, func() { snap = s.session.Snapshot() }); err != nil {
+				return nil, err
+			}
+			var rendered string
+			switch format {
+			case "xaml":
+				rendered = markup.RenderXAML(snap)
+			case "swiftui":
+				rendered = markup.RenderSwiftUI(snap)
+			default:
+				return nil, fmt.Errorf("ui.view: unsupported format %q (want xaml or swiftui)", format)
+			}
+			return UIViewResult{Format: format, Markup: rendered, State: snap}, nil
+		},
+		MethodUIInput: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p UIInputParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var snap browser.StateSnapshot
+			if err := s.do(ctx, func() {
+				switch {
+				case p.Target == "nav_back":
+					s.session.Back(0)
+				case p.Target == "nav_forward":
+					s.session.Forward(0)
+				case p.Target == "nav_reload":
+					if t := s.session.ActiveTab(); t != nil && t.Loading {
+						s.session.Stop(0)
+					} else {
+						s.session.Reload(0)
+					}
+				case p.Target == "tab_new":
+					s.session.NewTab("", true)
+				case p.Target == "omnibox" || p.Target == "nav_go":
+					if strings.TrimSpace(p.Value) != "" {
+						s.session.NavigateTab(0, p.Value)
+					}
+				case strings.HasPrefix(p.Target, "tab_select_"):
+					if id, err := strconv.Atoi(strings.TrimPrefix(p.Target, "tab_select_")); err == nil {
+						s.session.SelectTab(id)
+					}
+				case strings.HasPrefix(p.Target, "tab_close_"):
+					if id, err := strconv.Atoi(strings.TrimPrefix(p.Target, "tab_close_")); err == nil {
+						s.session.CloseTab(id)
+					}
+				}
+				snap = s.session.Snapshot()
+			}); err != nil {
+				return nil, err
+			}
+			return UIViewResult{Format: "xaml", Markup: markup.RenderXAML(snap), State: snap}, nil
 		},
 		MethodTabNew: func(ctx context.Context, c *uilink.Call) (any, error) {
 			var p TabNewParams

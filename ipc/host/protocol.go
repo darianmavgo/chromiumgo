@@ -54,6 +54,8 @@ const (
 	MethodToggleReader    = "prefs.toggle_reader"
 	MethodToggleAdBlock   = "prefs.toggle_adblock"
 	MethodSetUserAgent    = "prefs.set_user_agent"
+	MethodUIView          = "ui.view"
+	MethodUIInput         = "ui.input"
 	MethodEngineShutdown  = "engine.shutdown"
 )
 
@@ -65,6 +67,26 @@ const (
 
 type OKResult struct {
 	OK bool `json:"ok"`
+}
+
+// UIViewParams requests server-rendered native UI markup ("xaml" or "swiftui").
+type UIViewParams struct {
+	Format string `json:"format,omitempty"` // "xaml" (default) or "swiftui"
+}
+
+// UIViewResult carries the Go-emitted declarative UI markup and current state.
+type UIViewResult struct {
+	Format string                `json:"format"`
+	Markup string                `json:"markup"`
+	State  browser.StateSnapshot `json:"state"`
+}
+
+// UIInputParams routes an interactive event from a Go-emitted native element
+// (by x:Name / action ID) back to the browser session.
+type UIInputParams struct {
+	Target string `json:"target"`
+	Event  string `json:"event,omitempty"` // "click", "submit", etc.
+	Value  string `json:"value,omitempty"`
 }
 
 type PingResult struct {

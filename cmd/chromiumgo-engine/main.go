@@ -28,6 +28,7 @@ import (
 
 func main() {
 	uiFD := flag.Int("ui-fd", -1, "inherited AF_UNIX socketpair file descriptor (or $CHROMIUMGO_UI_FD)")
+	uiStdio := flag.Bool("ui-stdio", false, "use stdin/stdout pipes as the UILink transport (Windows / cross-platform)")
 	profDir := flag.String("profile", "", "profile directory (default $CHROMIUMGO_PROFILE or ~/.chromiumgo)")
 	initURL := flag.String("url", "", "initial URL to open in tab 1 (defaults to chromiumgo://newtab)")
 	width := flag.Int("width", 1200, "initial viewport width in CSS pixels")
@@ -39,7 +40,9 @@ func main() {
 
 	var rw io.ReadWriteCloser
 	var err error
-	if *uiFD >= 0 {
+	if *uiStdio {
+		rw = uilink.OpenStdio()
+	} else if *uiFD >= 0 {
 		rw, err = uilink.OpenFD(*uiFD)
 	} else {
 		rw, err = uilink.OpenEnv()
@@ -48,7 +51,7 @@ func main() {
 		fail(err)
 	}
 	if rw == nil {
-		fail(fmt.Errorf("no UI link provided: pass --ui-fd N or set %s=N (inherited AF_UNIX socketpair)", uilink.EnvFD))
+		fail(fmt.Errorf("no UI link provided: pass --ui-stdio, --ui-fd N, or set %s=N", uilink.EnvFD))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

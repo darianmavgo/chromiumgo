@@ -1,0 +1,89 @@
+param(
+    [Parameter(Position = 0)]
+    [string]$Command = "help",
+    [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
+    [string[]]$Rest
+)
+$ErrorActionPreference = "Stop"
+
+$Root = Split-Path -Parent $PSScriptRoot
+Push-Location $Root
+try {
+    $OutDir = "bin\windows-amd64"
+    $EngineBin = "$OutDir\chromiumgo-engine.exe"
+    $UIBin = "$OutDir\ChromiumGoUI.exe"
+    $UictlBin = "$OutDir\chromiumgo-uictl.exe"
+
+    switch ($Command.ToLowerInvariant()) {
+        "build" {
+            & "$Root\windows-app\build.ps1" -OutDir $OutDir
+        }
+        "run" {
+            & "$Root\windows-app\build.ps1" -OutDir $OutDir
+            Write-Host "Launching ChromiumGoUI.exe on Windows 11..."
+            Start-Process -FilePath "$Root\$UIBin" -ArgumentList $Rest
+        }
+        "smoke" {
+            & "$Root\windows-app\build.ps1" -OutDir $OutDir
+            & "$Root\$UIBin" --smoke-test --url examples/hello/index.html
+            if ($LASTEXITCODE -ne 0) { throw "Win11 smoke test failed" }
+        }
+        "probe" {
+            if (-not $Rest -or $Rest.Count -lt 1) {
+                throw "usage: tools\devloop.ps1 probe <url> [uictl flags...]"
+            }
+            $env:CGO_ENABLED = "0"
+            New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+            go build -o $EngineBin ./cmd/chromiumgo-engine
+            go build -o $UictlBin ./cmd/chromiumgo-uictl
+            $url = $Rest[0]
+            $extra = if ($Rest.Count -gt 1) { $Rest[1..($Rest.Count - 1)] } else { @() }
+            & "$Root\$UictlBin" --engine "$Root\$EngineBin" --url $url @extra
+        }
+        "test" {
+            $env:CGO_ENABLED = "0"
+            go build ./...
+            if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+            if ($Rest -and $Rest.Count -gt 0) {
+                go test -count=1 @Rest
+            } else {
+                go test -count=1 ./...
+            }
+            if ($LASTEXITCODE -ne 0) { throw "go test failed" }
+        }
+        "ship" {
+            if (-not $Rest -or $Rest.Count -lt 1) {
+                throw "usage: tools\devloop.ps1 ship <commit-message>"
+            }
+            $msg = $Rest -join " "
+            $env:CGO_ENABLED = "0"
+            go build ./...
+            if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+            go test -count=1 ./...
+            if ($LASTEXITCODE -ne 0) { throw "go test failed" }
+            & "$Root\windows-app\build.ps1" -OutDir $OutDir
+            & "$Root\$UIBin" --smoke-test --url examples/hello/index.html
+            if ($LASTEXITCODE -ne 0) { throw "Win11 smoke test failed" }
+            git add -A
+            git diff --cached --quiet
+            if ($LASTEXITCODE -ne 0) {
+                git commit -m $msg
+            } else {
+                Write-Host "devloop ship: working tree clean"
+            }
+            git pull --rebase --autostash origin main
+            git push origin main
+        }
+        default {
+            Write-Host "usage: .\tools\devloop.ps1 <command> [args...]"
+            Write-Host "  build                  Build chromiumgo-engine.exe + ChromiumGoUI.exe (Win11 WPF XAML)"
+            Write-Host "  run [url]              Build and launch ChromiumGoUI.exe on Windows 11"
+            Write-Host "  smoke                  Build and run Win11 XAML + RGBA frame smoke test"
+            Write-Host "  probe <url> [flags]    Headless uictl probe via chromiumgo-engine.exe --ui-stdio"
+            Write-Host "  test [packages...]     Run CGO_ENABLED=0 go build ./... and go test -count=1"
+            Write-Host "  ship <message>         Test, smoke-test Win11, commit, rebase, and push to main"
+        }
+    }
+} finally {
+    Pop-Location
+}
