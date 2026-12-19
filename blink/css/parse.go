@@ -171,48 +171,126 @@ func evalMediaQuery(q string) bool {
 }
 
 func evalMediaFeature(expr string) bool {
-	name, val, hasVal := strings.Cut(expr, ":")
-	name = strings.TrimSpace(name)
-	val = strings.TrimSpace(val)
-	if !hasVal {
+	if name, val, hasVal := strings.Cut(expr, ":"); hasVal {
+		name = strings.TrimSpace(name)
+		val = strings.TrimSpace(val)
+		switch name {
+		case "prefers-color-scheme":
+			if darkModeEnabled.Load() {
+				return val == "dark"
+			}
+			return val == "light"
+		case "forced-colors":
+			return val == "none"
+		case "-ms-high-contrast":
+			return val == "none"
+		case "prefers-contrast":
+			return val == "no-preference"
+		case "hover", "any-hover":
+			return val == "hover"
+		case "pointer", "any-pointer":
+			return val == "fine"
+		case "orientation":
+			return val == "landscape"
+		case "max-width", "max-device-width":
+			if px, ok := mediaLengthPx(val); ok {
+				return defaultMediaWidth <= px
+			}
+		case "min-width", "min-device-width":
+			if px, ok := mediaLengthPx(val); ok {
+				return defaultMediaWidth >= px
+			}
+		case "max-height", "max-device-height":
+			if px, ok := mediaLengthPx(val); ok {
+				return defaultMediaHeight <= px
+			}
+		case "min-height", "min-device-height":
+			if px, ok := mediaLengthPx(val); ok {
+				return defaultMediaHeight >= px
+			}
+		}
 		return true
 	}
-	switch name {
-	case "prefers-color-scheme":
-		if darkModeEnabled.Load() {
-			return val == "dark"
-		}
-		return val == "light"
-	case "forced-colors":
-		return val == "none"
-	case "-ms-high-contrast":
-		return val == "none"
-	case "prefers-contrast":
-		return val == "no-preference"
-	case "hover", "any-hover":
-		return val == "hover"
-	case "pointer", "any-pointer":
-		return val == "fine"
-	case "orientation":
-		return val == "landscape"
-	case "max-width", "max-device-width":
-		if px, ok := mediaLengthPx(val); ok {
-			return defaultMediaWidth <= px
-		}
-	case "min-width", "min-device-width":
-		if px, ok := mediaLengthPx(val); ok {
-			return defaultMediaWidth >= px
-		}
-	case "max-height", "max-device-height":
-		if px, ok := mediaLengthPx(val); ok {
-			return defaultMediaHeight <= px
-		}
-	case "min-height", "min-device-height":
-		if px, ok := mediaLengthPx(val); ok {
-			return defaultMediaHeight >= px
-		}
+	// Media Queries Level 4 range syntax, e.g. (width >= 1012px), (width < 48rem),
+	// (48rem <= width < 64rem), (height <= 600px).
+	if ok, handled := evalMediaRange(expr); handled {
+		return ok
 	}
 	return true
+}
+
+func evalMediaRange(expr string) (bool, bool) {
+	// Tokenize into alternating operands and comparison operators (<=, >=, <, >, =).
+	var tokens []string
+	var ops []string
+	i := 0
+	start := 0
+	for i < len(expr) {
+		if expr[i] == '<' || expr[i] == '>' || expr[i] == '=' {
+			tokens = append(tokens, strings.TrimSpace(expr[start:i]))
+			op := expr[i : i+1]
+			if i+1 < len(expr) && expr[i+1] == '=' && (expr[i] == '<' || expr[i] == '>') {
+				op = expr[i : i+2]
+				i++
+			}
+			ops = append(ops, op)
+			i++
+			start = i
+			continue
+		}
+		i++
+	}
+	if len(ops) == 0 {
+		return true, false
+	}
+	tokens = append(tokens, strings.TrimSpace(expr[start:]))
+	if len(tokens) != len(ops)+1 {
+		return true, false
+	}
+	resolve := func(tok string) (float64, bool) {
+		switch tok {
+		case "width", "device-width":
+			return defaultMediaWidth, true
+		case "height", "device-height":
+			return defaultMediaHeight, true
+		default:
+			return mediaLengthPx(tok)
+		}
+	}
+	vals := make([]float64, len(tokens))
+	for idx, tok := range tokens {
+		v, ok := resolve(tok)
+		if !ok {
+			return true, false
+		}
+		vals[idx] = v
+	}
+	for idx, op := range ops {
+		a, b := vals[idx], vals[idx+1]
+		switch op {
+		case "<":
+			if !(a < b) {
+				return false, true
+			}
+		case "<=":
+			if !(a <= b) {
+				return false, true
+			}
+		case ">":
+			if !(a > b) {
+				return false, true
+			}
+		case ">=":
+			if !(a >= b) {
+				return false, true
+			}
+		case "=":
+			if a != b {
+				return false, true
+			}
+		}
+	}
+	return true, true
 }
 
 func mediaLengthPx(val string) (float64, bool) {

@@ -176,7 +176,8 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 
 	childPainter := p
 	clippedOut := false
-	if b.Style != nil && b.Style.Overflow == "hidden" {
+	isRoot := b.Node != nil && (b.Node.Tag == "html" || b.Node.Tag == "body")
+	if !isRoot && b.Style != nil && b.Style.Overflow == "hidden" {
 		if b.W <= 1.5 || b.H <= 1.5 {
 			// 0px/1px sr-only visually-hidden clip boxes hide their interior.
 			clippedOut = true

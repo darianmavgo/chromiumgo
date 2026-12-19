@@ -898,7 +898,11 @@
   html("HTMLPictureElement", ["picture"]);
   html("HTMLSourceElement", ["source"], [["src", "url"], ["srcset"], ["type"], ["media"], ["sizes"]]);
   const Iframe = html("HTMLIFrameElement", ["iframe"], [["src", "url"], ["srcdoc"], ["name"], ["allow"], ["width"], ["height"], ["loading"], ["referrerPolicy", "", "referrerpolicy"], ["allowFullscreen", "bool", "allowfullscreen"]]);
-  Object.defineProperty(Iframe.prototype, "sandbox", { get() { return new DOMTokenList(this, "sandbox"); } });
+  Object.defineProperty(Iframe.prototype, "sandbox", {
+    get() { return new DOMTokenList(this, "sandbox"); },
+    set(v) { this.setAttribute("sandbox", String(v)); },
+    configurable: true,
+  });
   const iframeDocs = new WeakMap();
   const iframeWins = new WeakMap();
   function ensureIframeDoc(el) {
