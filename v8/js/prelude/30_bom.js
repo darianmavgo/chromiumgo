@@ -469,6 +469,39 @@
     getSupportedConstraints() { return { width: true, height: true, frameRate: true, facingMode: true, deviceId: true, echoCancellation: true, noiseSuppression: true }; },
   });
 
+  const isWinUA = /Windows/i.test(ua);
+  const isMacUA = /Macintosh|Mac OS X/i.test(ua);
+  const navPlatform = isWinUA ? "Win32" : isMacUA ? "MacIntel" : "Linux x86_64";
+  const uadPlatform = isWinUA ? "Windows" : isMacUA ? "macOS" : "Linux";
+  const uadPlatformVer = isWinUA ? "15.0.0" : isMacUA ? "15.0.0" : "6.0.0";
+
+  class Credential {
+    constructor(id = "", type = "") { this.id = id; this.type = type; }
+  }
+  class PublicKeyCredential extends Credential {
+    constructor(id = "") { super(id, "public-key"); this.rawId = new ArrayBuffer(0); this.response = {}; }
+    getClientExtensionResults() { return {}; }
+    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }
+    static isConditionalMediationAvailable() { return Promise.resolve(false); }
+    static getClientCapabilities() {
+      return Promise.resolve({
+        conditionalGet: false,
+        conditionalCreate: false,
+        userVerifyingPlatformAuthenticator: false,
+        passkeyPlatformAuthenticator: false,
+      });
+    }
+  }
+  define(g, "Credential", Credential);
+  define(g, "PublicKeyCredential", PublicKeyCredential);
+
+  const credentialsContainer = {
+    get: () => Promise.resolve(null),
+    create: () => Promise.reject(new DOMException("WebAuthn authenticator not available", "NotAllowedError")),
+    store: (cred) => Promise.resolve(cred),
+    preventSilentAccess: () => Promise.resolve(),
+  };
+
   define(g, "navigator", {
     userAgent: ua,
     appName: "Netscape",
@@ -476,7 +509,7 @@
     appCodeName: "Mozilla",
     product: "Gecko",
     vendor: "Google Inc.",
-    platform: "Linux x86_64",
+    platform: navPlatform,
     language: "en-US",
     languages: ["en-US", "en"],
     onLine: true,
@@ -487,11 +520,12 @@
     pdfViewerEnabled: false,
     webdriver: false,
     userAgentData: {
-      brands: [{ brand: "Chromium", version: "131" }, { brand: "Google Chrome", version: "131" }, { brand: "ChromiumGo", version: "0.1" }],
+      brands: [{ brand: "Chromium", version: "131" }, { brand: "Google Chrome", version: "131" }, { brand: "ChromiumGo", version: "0.2" }],
       mobile: false,
-      platform: "Linux",
-      getHighEntropyValues: () => Promise.resolve({ architecture: "x86", bitness: "64", platform: "Linux", platformVersion: "6.0.0", uaFullVersion: "131.0.0.0" }),
+      platform: uadPlatform,
+      getHighEntropyValues: () => Promise.resolve({ architecture: "x86", bitness: "64", platform: uadPlatform, platformVersion: uadPlatformVer, uaFullVersion: "131.0.0.0" }),
     },
+    credentials: credentialsContainer,
     mediaDevices,
     permissions: {
       query: ({ name }) => Promise.resolve(Object.assign(new EventTarget(), { name, state: "prompt", onchange: null })),
@@ -514,7 +548,21 @@
       getRegistrations: () => Promise.resolve([]),
       getRegistration: () => Promise.resolve(undefined),
     }),
-    sendBeacon: () => true,
+    sendBeacon: (url, data) => {
+      try {
+        if (typeof g.fetch === "function") {
+          const headers = {};
+          let body = data == null ? "" : data;
+          if (data && typeof data === "object" && typeof data.type === "string" && data.type) {
+            headers["Content-Type"] = data.type;
+          }
+          g.fetch(String(url), { method: "POST", headers, body, credentials: "include", keepalive: true }).catch(() => {});
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    },
     vibrate: () => false,
     connection: Object.assign(new EventTarget(), { effectiveType: "4g", downlink: 10, rtt: 50, saveData: false }),
     plugins: [],
