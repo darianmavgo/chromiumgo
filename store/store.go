@@ -108,6 +108,15 @@ func (s *Store) migrate() error {
 			value_json TEXT NOT NULL,
 			PRIMARY KEY (origin, db_name, store_name, rec_key)
 		);
+		CREATE TABLE IF NOT EXISTS downloads (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			url        TEXT NOT NULL,
+			filename   TEXT NOT NULL,
+			save_path  TEXT NOT NULL,
+			bytes      INTEGER NOT NULL DEFAULT 0,
+			status     TEXT NOT NULL DEFAULT 'complete',
+			created_at INTEGER NOT NULL
+		);
 	`)
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)

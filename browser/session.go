@@ -552,9 +552,13 @@ func (s *Session) startTab(t *Tab, e Entry, kind loadKind) {
 	histCopy := s.history.list()
 
 	ua := s.UserAgent()
+	var dlCopy []store.DownloadEntry
+	if st != nil && strings.EqualFold(strings.TrimSpace(e.URL), URLDownloads) {
+		dlCopy, _ = st.ListDownloads(s.ctx, 100)
+	}
 	s.Go(func() {
 		r := TabLoadResult{TabID: t.ID, Gen: gen, Kind: kind, Request: e.URL, Width: width}
-		if markup, ok := buildBuiltinHTML(e.URL, histCopy, ua); ok {
+		if markup, ok := buildBuiltinHTML(e.URL, histCopy, dlCopy, ua); ok {
 			r.Page, r.Err = content.LoadHTMLWithOptions(ctx, e.URL, markup, content.Options{
 				ViewportWidth:  width,
 				ViewportHeight: height,
@@ -1065,6 +1069,10 @@ func (s *Session) Click(cssX, cssY float64, button int, openInNewTab bool) {
 		}
 		abs, err := t.Page.Resolve(href)
 		if err != nil {
+			return
+		}
+		if a.HasAttr("download") {
+			s.DownloadURL(abs, strings.TrimSpace(a.Get("download")))
 			return
 		}
 		if button == 2 || openInNewTab {

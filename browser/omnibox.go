@@ -28,9 +28,10 @@ const DefaultSearchTemplate = "https://duckduckgo.com/html/?q=%s"
 
 // Built-in browser URLs handled locally without network access.
 const (
-	URLNewTab  = "chromiumgo://newtab"
-	URLHistory = "chromiumgo://history"
-	URLAbout   = "chromiumgo://about"
+	URLNewTab    = "chromiumgo://newtab"
+	URLHistory   = "chromiumgo://history"
+	URLDownloads = "chromiumgo://downloads"
+	URLAbout     = "chromiumgo://about"
 )
 
 // OmniboxSuggestion is one autocomplete item returned by the omnibox.
@@ -195,11 +196,12 @@ var builtinQuickSites = []struct {
 	{"Wikipedia", "https://en.wikipedia.org/wiki/Main_Page"},
 	{"Example.com", "https://example.com/"},
 	{"History", URLHistory},
+	{"Downloads", URLDownloads},
 	{"About ChromiumGo", URLAbout},
 }
 
 // buildBuiltinHTML renders internal chromiumgo:// pages locally.
-func buildBuiltinHTML(u string, hist []HistoryRecord, userAgent string) (string, bool) {
+func buildBuiltinHTML(u string, hist []HistoryRecord, downloads []store.DownloadEntry, userAgent string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(u)) {
 	case URLNewTab, "about:blank":
 		var recent strings.Builder
@@ -247,6 +249,23 @@ h2 { font-size: 15px; color: #94a3b8; margin: 24px 0 12px 0; }
 <h2>Recent History</h2>
 %s
 </div></body></html>`, brandLogoDataURI, links.String(), recent.String()), true
+
+	case URLDownloads:
+		var rows strings.Builder
+		if len(downloads) == 0 {
+			rows.WriteString(`<p>No downloads yet.</p>`)
+		} else {
+			for _, d := range downloads {
+				fmt.Fprintf(&rows, `<div class="row"><strong>%s</strong> <span class="meta">(%d bytes · %s)</span><div class="meta">%s — %s</div></div>`,
+					html.EscapeString(d.Filename), d.Bytes, html.EscapeString(d.Status), html.EscapeString(d.SavePath), html.EscapeString(d.URL))
+			}
+		}
+		return fmt.Sprintf(`<!doctype html><html><head><title>Downloads</title><style>
+body { font-family: sans-serif; background: #ffffff; color: #202124; margin: 32px; }
+h1 { font-size: 24px; margin: 0 0 16px 0; }
+.row { display: block; padding: 10px 0; border-bottom: 1px solid #e5e7eb; }
+.meta { color: #5f6368; font-size: 12px; }
+</style></head><body><h1>Downloads</h1>%s</body></html>`, rows.String()), true
 
 	case URLHistory:
 		var rows strings.Builder
