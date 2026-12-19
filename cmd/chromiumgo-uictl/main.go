@@ -34,6 +34,7 @@ import (
 	"github.com/darianmavgo/chromiumgo/ipc/host"
 	"github.com/darianmavgo/chromiumgo/ipc/uilink"
 	"github.com/darianmavgo/chromiumgo/profiles"
+	"github.com/darianmavgo/chromiumgo/store"
 )
 
 func main() {
@@ -54,6 +55,8 @@ func main() {
 	replMode := flag.Bool("repl", false, "start an interactive JS console REPL against the tab")
 	clearTarget := flag.String("clear", "", "clear telemetry before running (\"console\", \"network\", or \"all\")")
 	userAgent := flag.String("user-agent", "", "set User-Agent preset or custom string (use \"default\" to reset)")
+	clickXY := flag.String("click", "", "click at CSS coordinates x,y (e.g. 350,275)")
+	doAutofill := flag.Bool("autofill", false, "query autofill suggestions for the focused field and apply the top match")
 	flag.Parse()
 
 	useAttach := *attach || *sockPath != ""
@@ -173,6 +176,35 @@ func main() {
 	if *clearTarget != "" {
 		if err := cli.Call(ctx, host.MethodDevToolsClear, host.DevToolsClearParams{TabID: *tabID, Target: *clearTarget}, nil, nil); err != nil {
 			fail(err)
+		}
+	}
+
+	if *clickXY != "" {
+		parts := strings.Split(*clickXY, ",")
+		if len(parts) == 2 {
+			var cx, cy float64
+			fmt.Sscanf(strings.TrimSpace(parts[0]), "%f", &cx)
+			fmt.Sscanf(strings.TrimSpace(parts[1]), "%f", &cy)
+			if err := cli.Call(ctx, host.MethodInputClick, host.ClickParams{X: cx, Y: cy, Button: 1}, nil, nil); err != nil {
+				fail(err)
+			}
+			fmt.Printf("clicked (%.0f, %.0f)\n", cx, cy)
+		}
+	}
+
+	if *doAutofill {
+		var items []store.AutofillEntry
+		if err := cli.Call(ctx, host.MethodAutofillSuggest, nil, &items, nil); err != nil {
+			fail(err)
+		}
+		fmt.Printf("autofill suggestions: %d\n", len(items))
+		if len(items) > 0 {
+			top := items[0]
+			var ar host.OKResult
+			if err := cli.Call(ctx, host.MethodAutofillApply, host.AutofillApplyParams{Value: top.Value}, &ar, nil); err != nil {
+				fail(err)
+			}
+			fmt.Printf("autofill applied field=%q (matched %d suggestions)\n", top.Name, len(items))
 		}
 	}
 

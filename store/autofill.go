@@ -15,11 +15,81 @@ type AutofillEntry struct {
 	Source   string `json:"source,omitempty"`
 }
 
-// UpsertAutofill stores or updates an autofill entry in the profile store.
+var sensitiveFieldTokens = []string{
+	"pass", "pwd", "cvv", "cvc", "csc", "card", "cc-", "cc_",
+	"iban", "routing", "ssn", "social", "pin", "otp", "totp",
+	"mfa", "2fa", "token", "csrf", "xsrf", "secret", "apikey", "api_key",
+}
+
+// IsSensitiveAutofill reports whether a field name or value looks like a secret
+// or payment credential that must never be stored in the autofill table.
+func IsSensitiveAutofill(name, value string) bool {
+	ln := strings.ToLower(strings.TrimSpace(name))
+	for _, tok := range sensitiveFieldTokens {
+		if strings.Contains(ln, tok) {
+			return true
+		}
+	}
+	if looksLikePaymentCard(value) {
+		return true
+	}
+	return false
+}
+
+// looksLikePaymentCard returns true if s consists of 13-19 digits (with optional
+// spaces or dashes) that pass the Luhn check.
+func looksLikePaymentCard(s string) bool {
+	var digits [20]int
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || c == '-' {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		if n >= 19 {
+			return false
+		}
+		digits[n] = int(c - '0')
+		n++
+	}
+	if n < 13 || n > 19 {
+		return false
+	}
+	sum := 0
+	alt := false
+	for i := n - 1; i >= 0; i-- {
+		d := digits[i]
+		if alt {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		alt = !alt
+	}
+	return sum%10 == 0
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+// UpsertAutofill stores or updates a non-secret autofill entry in the profile store.
+// Sensitive fields (passwords, tokens, CVVs, Luhn card numbers) are silently refused.
 func (s *Store) UpsertAutofill(ctx context.Context, e AutofillEntry) error {
 	name := strings.ToLower(strings.TrimSpace(e.Name))
 	val := strings.TrimSpace(e.Value)
-	if name == "" || val == "" {
+	if name == "" || val == "" || len(name) > 128 || len(val) > 512 {
+		return nil
+	}
+	if IsSensitiveAutofill(name, val) {
 		return nil
 	}
 	if e.Count <= 0 {
@@ -45,13 +115,14 @@ func (s *Store) AutofillSuggest(ctx context.Context, fieldName, prefix string, l
 	}
 	name := strings.ToLower(strings.TrimSpace(fieldName))
 	prefix = strings.TrimSpace(prefix)
+	escPrefix := escapeLike(prefix)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, value, count, last_used, source
 		FROM autofill
-		WHERE name = ? AND (? = '' OR lower(value) LIKE lower(?) || '%')
+		WHERE name = ? AND (? = '' OR lower(value) LIKE lower(?) || '%' ESCAPE '\')
 		ORDER BY count DESC, last_used DESC
 		LIMIT ?
-	`, name, prefix, prefix, limit)
+	`, name, prefix, escPrefix, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: autofill suggest: %w", err)
 	}
@@ -65,6 +136,19 @@ func (s *Store) AutofillSuggest(ctx context.Context, fieldName, prefix string, l
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// DeleteAutofill removes a single autofill entry (zero-wiped on disk via PRAGMA secure_delete).
+func (s *Store) DeleteAutofill(ctx context.Context, name, value string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM autofill WHERE name = ? AND value = ?`,
+		strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value))
+	return err
+}
+
+// ClearAutofill deletes all stored autofill entries (zero-wiped on disk via PRAGMA secure_delete).
+func (s *Store) ClearAutofill(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM autofill`)
+	return err
 }
 
 // AutofillCount returns the total number of stored autofill entries.

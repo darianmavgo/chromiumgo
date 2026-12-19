@@ -35,7 +35,7 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("store: empty path")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	db, err := sql.Open("sqlite", path)
@@ -48,12 +48,21 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Tighten file permissions on the SQLite database and any journal/WAL sidecars.
+	for _, p := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		_ = os.Chmod(p, 0o600)
+	}
 	return s, nil
 }
 
 func (s *Store) migrate() error {
 	_, err := s.db.Exec(`
 		PRAGMA busy_timeout = 5000;
+		PRAGMA trusted_schema = OFF;
+		PRAGMA secure_delete = ON;
+		PRAGMA cell_size_check = ON;
+		PRAGMA foreign_keys = ON;
+		PRAGMA temp_store = MEMORY;
 		CREATE TABLE IF NOT EXISTS settings (
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -70,8 +79,8 @@ func (s *Store) migrate() error {
 			PRIMARY KEY (origin, key)
 		);
 		CREATE TABLE IF NOT EXISTS autofill (
-			name      TEXT NOT NULL,
-			value     TEXT NOT NULL,
+			name      TEXT NOT NULL CHECK(length(name) > 0 AND length(name) <= 128),
+			value     TEXT NOT NULL CHECK(length(value) > 0 AND length(value) <= 512),
 			count     INTEGER NOT NULL DEFAULT 1,
 			last_used INTEGER NOT NULL DEFAULT 0,
 			source    TEXT NOT NULL DEFAULT '',
