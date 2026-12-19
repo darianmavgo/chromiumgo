@@ -885,12 +885,67 @@
 
   // ---- Observers ----------------------------------------------------------
   class ResizeObserver {
-    constructor(cb) { this._cb = cb; }
-    observe() {} unobserve() {} disconnect() {}
+    constructor(cb) { this._cb = cb; this._targets = new Set(); }
+    observe(target) {
+      if (!target || this._targets.has(target)) return;
+      this._targets.add(target);
+      if (typeof this._cb !== "function") return;
+      const obs = this;
+      g.queueMicrotask(() => {
+        if (!obs._targets.has(target)) return;
+        const r = typeof target.getBoundingClientRect === "function"
+          ? target.getBoundingClientRect()
+          : { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+        try {
+          obs._cb([{
+            target,
+            contentRect: r,
+            borderBoxSize: [{ inlineSize: r.width, blockSize: r.height }],
+            contentBoxSize: [{ inlineSize: r.width, blockSize: r.height }],
+          }], obs);
+        } catch (_) {}
+      });
+    }
+    unobserve(target) { this._targets.delete(target); }
+    disconnect() { this._targets.clear(); }
   }
   class IntersectionObserver {
-    constructor(cb, opts = {}) { this._cb = cb; this.root = opts.root || null; this.rootMargin = opts.rootMargin || "0px"; this.thresholds = Array.isArray(opts.threshold) ? opts.threshold : [opts.threshold || 0]; }
-    observe() {} unobserve() {} disconnect() {} takeRecords() { return []; }
+    constructor(cb, opts = {}) {
+      this._cb = cb;
+      this.root = opts.root || null;
+      this.rootMargin = opts.rootMargin || "0px";
+      this.thresholds = Array.isArray(opts.threshold) ? opts.threshold : [opts.threshold || 0];
+      this._targets = new Set();
+    }
+    observe(target) {
+      if (!target || this._targets.has(target)) return;
+      this._targets.add(target);
+      if (typeof this._cb !== "function") return;
+      const obs = this;
+      setTimeout(() => {
+        if (!obs._targets.has(target)) return;
+        const r = typeof target.getBoundingClientRect === "function"
+          ? target.getBoundingClientRect()
+          : { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+        const vw = g.innerWidth || 1200;
+        const vh = g.innerHeight || 800;
+        const margin = parseFloat(obs.rootMargin) || 0;
+        const inView = r.bottom >= -margin && r.top <= vh + margin && r.right >= -margin && r.left <= vw + margin;
+        const entry = {
+          target,
+          isIntersecting: inView,
+          intersectionRatio: inView ? 1 : 0,
+          boundingClientRect: r,
+          intersectionRect: inView ? r : { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 },
+          rootBounds: { x: 0, y: 0, width: vw, height: vh, top: 0, left: 0, right: vw, bottom: vh },
+          time: g.performance ? g.performance.now() : 0,
+        };
+        try { obs._cb([entry], obs); } catch (_) {}
+      }, 0);
+    }
+    unobserve(target) { this._targets.delete(target); }
+    disconnect() { this._targets.clear(); }
+    takeRecords() { return []; }
   }
   class PerformanceObserver {
     constructor(cb) { this._cb = cb; }
@@ -1400,12 +1455,210 @@
   define(g, "blur", () => {});
   define(g, "print", () => {});
   define(g, "stop", () => {});
+  // ---- Persistent SQLite-backed IndexedDB ---------------------------------
+  const idbMem = new Map();
+  function idbMemStore(dbName, storeName) {
+    let dbm = idbMem.get(dbName);
+    if (!dbm) { dbm = new Map(); idbMem.set(dbName, dbm); }
+    let sm = dbm.get(storeName);
+    if (!sm) { sm = new Map(); dbm.set(storeName, sm); }
+    return sm;
+  }
+  function makeIDBRequest() {
+    const req = new EventTarget();
+    req.result = undefined;
+    req.error = null;
+    req.readyState = "pending";
+    req.onsuccess = null;
+    req.onerror = null;
+    req._resolve = (val) => {
+      req.result = val;
+      req.readyState = "done";
+      const ev = new Event("success");
+      Object.defineProperty(ev, "target", { value: req, configurable: true });
+      if (typeof req.onsuccess === "function") try { req.onsuccess(ev); } catch (_) {}
+      req.dispatchEvent(ev);
+    };
+    req._reject = (err) => {
+      req.error = err;
+      req.readyState = "done";
+      const ev = new Event("error");
+      Object.defineProperty(ev, "target", { value: req, configurable: true });
+      if (typeof req.onerror === "function") try { req.onerror(ev); } catch (_) {}
+      req.dispatchEvent(ev);
+    };
+    return req;
+  }
+  class IDBObjectStore {
+    constructor(dbName, name, keyPath = "") {
+      this._db = dbName;
+      this.name = name;
+      this.keyPath = keyPath || null;
+      this.indexNames = [];
+      this._autoSeq = 1;
+    }
+    _keyFor(val, explicitKey) {
+      if (explicitKey !== undefined) return String(explicitKey);
+      if (this.keyPath && val && typeof val === "object" && val[this.keyPath] !== undefined) {
+        return String(val[this.keyPath]);
+      }
+      return String(this._autoSeq++);
+    }
+    put(val, key) {
+      const req = makeIDBRequest();
+      const k = this._keyFor(val, key);
+      const raw = JSON.stringify(val === undefined ? null : val);
+      idbMemStore(this._db, this.name).set(k, raw);
+      host("idbPut", this._db, this.name, k, raw);
+      g.queueMicrotask(() => req._resolve(k));
+      return req;
+    }
+    add(val, key) { return this.put(val, key); }
+    get(key) {
+      const req = makeIDBRequest();
+      const k = String(key);
+      let raw = host("idbGet", this._db, this.name, k);
+      if (raw == null) raw = idbMemStore(this._db, this.name).get(k);
+      g.queueMicrotask(() => {
+        if (raw == null) { req._resolve(undefined); return; }
+        try { req._resolve(JSON.parse(raw)); } catch (_) { req._resolve(raw); }
+      });
+      return req;
+    }
+    delete(key) {
+      const req = makeIDBRequest();
+      const k = String(key);
+      idbMemStore(this._db, this.name).delete(k);
+      host("idbDelete", this._db, this.name, k);
+      g.queueMicrotask(() => req._resolve(undefined));
+      return req;
+    }
+    clear() {
+      const req = makeIDBRequest();
+      idbMemStore(this._db, this.name).clear();
+      host("idbClear", this._db, this.name);
+      g.queueMicrotask(() => req._resolve(undefined));
+      return req;
+    }
+    getAll() {
+      const req = makeIDBRequest();
+      const raw = host("idbGetAll", this._db, this.name);
+      let items = [];
+      if (typeof raw === "string" && raw !== "[]") {
+        try { items = JSON.parse(raw).map((s) => { try { return JSON.parse(s); } catch (_) { return s; } }); } catch (_) {}
+      } else {
+        for (const s of idbMemStore(this._db, this.name).values()) {
+          try { items.push(JSON.parse(s)); } catch (_) { items.push(s); }
+        }
+      }
+      g.queueMicrotask(() => req._resolve(items));
+      return req;
+    }
+    getAllKeys() {
+      const req = makeIDBRequest();
+      const raw = host("idbKeys", this._db, this.name);
+      let keys = [];
+      if (typeof raw === "string" && raw !== "[]") {
+        try { keys = JSON.parse(raw); } catch (_) {}
+      } else {
+        keys = Array.from(idbMemStore(this._db, this.name).keys());
+      }
+      g.queueMicrotask(() => req._resolve(keys));
+      return req;
+    }
+    count() {
+      const req = makeIDBRequest();
+      this.getAllKeys().onsuccess = (ev) => req._resolve((ev.target.result || []).length);
+      return req;
+    }
+    createIndex(name) { if (!this.indexNames.includes(name)) this.indexNames.push(name); return { name }; }
+    index(name) { return { name, get: (k) => this.get(k), getAll: () => this.getAll() }; }
+  }
+  class IDBTransaction extends EventTarget {
+    constructor(db, storeNames, mode = "readonly") {
+      super();
+      this.db = db;
+      this.mode = mode;
+      this.objectStoreNames = Array.isArray(storeNames) ? storeNames : [storeNames];
+      this.oncomplete = null;
+      this.onerror = null;
+      this.onabort = null;
+      g.queueMicrotask(() => {
+        const ev = new Event("complete");
+        if (typeof this.oncomplete === "function") try { this.oncomplete(ev); } catch (_) {}
+        this.dispatchEvent(ev);
+      });
+    }
+    objectStore(name) { return this.db._stores.get(name) || new IDBObjectStore(this.db.name, name); }
+    abort() {
+      const ev = new Event("abort");
+      if (typeof this.onabort === "function") try { this.onabort(ev); } catch (_) {}
+      this.dispatchEvent(ev);
+    }
+  }
+  class IDBDatabase extends EventTarget {
+    constructor(name, version) {
+      super();
+      this.name = name;
+      this.version = version || 1;
+      this._stores = new Map();
+      const raw = host("idbStores", name);
+      if (typeof raw === "string") {
+        try {
+          for (const s of JSON.parse(raw) || []) this._stores.set(s, new IDBObjectStore(name, s));
+        } catch (_) {}
+      }
+      if (idbMem.has(name)) {
+        for (const s of idbMem.get(name).keys()) {
+          if (!this._stores.has(s)) this._stores.set(s, new IDBObjectStore(name, s));
+        }
+      }
+    }
+    get objectStoreNames() {
+      const names = Array.from(this._stores.keys());
+      names.contains = (n) => names.includes(n);
+      names.item = (i) => names[i] || null;
+      return names;
+    }
+    createObjectStore(name, opts = {}) {
+      const kp = opts && opts.keyPath ? String(opts.keyPath) : "";
+      const st = new IDBObjectStore(this.name, name, kp);
+      this._stores.set(name, st);
+      idbMemStore(this.name, name);
+      host("idbCreateStore", this.name, name, kp, this.version);
+      return st;
+    }
+    deleteObjectStore(name) {
+      this._stores.delete(name);
+      if (idbMem.has(this.name)) idbMem.get(this.name).delete(name);
+      host("idbDeleteStore", this.name, name);
+    }
+    transaction(storeNames, mode = "readonly") { return new IDBTransaction(this, storeNames, mode); }
+    close() {}
+  }
   define(g, "indexedDB", {
-    open() {
-      const req = Object.assign(new EventTarget(), { result: null, error: new DOMException("NotSupportedError", "NotSupportedError") });
-      setTimeout(() => req.dispatchEvent(new Event("error")), 0);
+    open(name, version = 1) {
+      const req = makeIDBRequest();
+      req.onupgradeneeded = null;
+      g.queueMicrotask(() => {
+        const db = new IDBDatabase(String(name), Number(version) || 1);
+        req.result = db;
+        const upEv = new Event("upgradeneeded");
+        Object.defineProperty(upEv, "target", { value: req, configurable: true });
+        if (typeof req.onupgradeneeded === "function") try { req.onupgradeneeded(upEv); } catch (_) {}
+        req.dispatchEvent(upEv);
+        req._resolve(db);
+      });
       return req;
     },
+    deleteDatabase(name) {
+      const req = makeIDBRequest();
+      idbMem.delete(String(name));
+      host("idbDeleteDB", String(name));
+      g.queueMicrotask(() => req._resolve(undefined));
+      return req;
+    },
+    databases() { return Promise.resolve([]); },
   });
   define(g, "caches", { open: () => Promise.reject(new Error("caches unsupported")), keys: () => Promise.resolve([]) });
 

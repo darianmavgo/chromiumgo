@@ -37,21 +37,25 @@ func PaintScaled(dst *image.NRGBA, root *layout.Box, scale float64) {
 	skia.Fill(dst, dst.Bounds(), pageBackground(root))
 	b := dst.Bounds()
 	p := painter{
-		dst:  dst,
-		s:    scale,
-		minY: float64(b.Min.Y) / scale,
-		maxY: float64(b.Max.Y) / scale,
+		dst:     dst,
+		s:       scale,
+		minY:    float64(b.Min.Y) / scale,
+		maxY:    float64(b.Max.Y) / scale,
+		viewTop: float64(b.Min.Y) / scale,
 	}
-	p.box(root, 0)
+	p.box(root, 0, math.Inf(1))
 }
 
 type painter struct {
 	dst        *image.NRGBA
 	s          float64
 	minY, maxY float64
+	viewTop    float64
+	offY       float64
 }
 
 func (p painter) rect(x, y, w, h float64, c color.NRGBA) {
+	y += p.offY
 	x0, y0 := math.Round(x*p.s), math.Round(y*p.s)
 	skia.FillRect(p.dst, x0, y0, math.Round((x+w)*p.s)-x0, math.Round((y+h)*p.s)-y0, c)
 }
@@ -61,11 +65,14 @@ func (p painter) roundedRect(x, y, w, h, rad float64, c color.NRGBA) {
 		p.rect(x, y, w, h, c)
 		return
 	}
+	y += p.offY
 	x0, y0 := math.Round(x*p.s), math.Round(y*p.s)
 	skia.FillRoundedRect(p.dst, x0, y0, math.Round((x+w)*p.s)-x0, math.Round((y+h)*p.s)-y0, rad*p.s, c)
 }
 
 func (p painter) imageStyled(x0, y0, x1, y1 float64, img image.Image, rad float64, cover bool) {
+	y0 += p.offY
+	y1 += p.offY
 	r := image.Rect(int(math.Floor(x0*p.s)), int(math.Floor(y0*p.s)), int(math.Ceil(x1*p.s)), int(math.Ceil(y1*p.s)))
 	skia.DrawImageStyled(p.dst, r, img, rad*p.s, cover)
 }
@@ -119,7 +126,7 @@ func pageBackground(root *layout.Box) color.NRGBA {
 	return white
 }
 
-func (p painter) box(b *layout.Box, clipRad float64) {
+func (p painter) box(b *layout.Box, clipRad float64, parentBottom float64) {
 	if b == nil {
 		return
 	}
@@ -132,8 +139,29 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 			return
 		}
 	}
+	// CSS position: sticky — pin vertically at top offset while scrolling within parent bounds.
+	if b.Style != nil && b.Style.Position == "sticky" && b.Style.Top.Unit != css.UnitAuto {
+		if topPx, ok := css.Resolve(b.Style.Top, b.Style.FontSize, p.maxY-p.minY); ok {
+			desiredY := p.viewTop + topPx
+			curY := b.Y + p.offY
+			if desiredY > curY {
+				delta := desiredY - curY
+				if !math.IsInf(parentBottom, 1) {
+					maxDelta := (parentBottom - b.H) - curY
+					if maxDelta < 0 {
+						maxDelta = 0
+					}
+					if delta > maxDelta {
+						delta = maxDelta
+					}
+				}
+				p.offY += delta
+			}
+		}
+	}
 	ownRad := boxRadius(b)
-	inView := b.H <= 0 || (b.Y+b.H >= p.minY && b.Y <= p.maxY)
+	by := b.Y + p.offY
+	inView := b.H <= 0 || (by+b.H >= p.minY && by <= p.maxY)
 
 	// If overflow is hidden and the box is completely outside the viewport, skip subtree.
 	if !inView && b.Style != nil && b.Style.Overflow == "hidden" {
@@ -152,9 +180,9 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 		}
 		if b.Style != nil && b.Style.RadialGrad != nil {
 			g := b.Style.RadialGrad
-			x0, y0 := math.Round(b.X*p.s), math.Round(b.Y*p.s)
+			x0, y0 := math.Round(b.X*p.s), math.Round((b.Y+p.offY)*p.s)
 			w0 := math.Round((b.X+b.W)*p.s) - x0
-			h0 := math.Round((b.Y+b.H)*p.s) - y0
+			h0 := math.Round((b.Y+p.offY+b.H)*p.s) - y0
 			skia.FillRadialGradient(p.dst, x0, y0, w0, h0, g.CX, g.CY, g.RX, g.RY, g.StartColor, g.EndColor, g.EndStop)
 		}
 		if b.Style != nil && b.Style.Overflow == "hidden" && ownRad > 0.5 && hasBorder(b) {
@@ -183,9 +211,9 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 			clippedOut = true
 		} else {
 			cx0 := int(math.Floor((b.X + b.BorderW[3]) * p.s))
-			cy0 := int(math.Floor((b.Y + b.BorderW[0]) * p.s))
+			cy0 := int(math.Floor((b.Y + p.offY + b.BorderW[0]) * p.s))
 			cx1 := int(math.Ceil((b.X + b.W - b.BorderW[1]) * p.s))
-			cy1 := int(math.Ceil((b.Y + b.H - b.BorderW[2]) * p.s))
+			cy1 := int(math.Ceil((b.Y + p.offY + b.H - b.BorderW[2]) * p.s))
 			clip := image.Rect(cx0, cy0, cx1, cy1).Intersect(p.dst.Bounds())
 			if clip.Empty() {
 				clippedOut = true
@@ -199,7 +227,8 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 
 	if inView && visible && !clippedOut {
 		for _, ln := range b.Lines {
-			if ln.Y+ln.H < childPainter.minY || ln.Y > childPainter.maxY {
+			ly := ln.Y + childPainter.offY
+			if ly+ln.H < childPainter.minY || ly > childPainter.maxY {
 				continue
 			}
 			for _, r := range ln.Runs {
@@ -221,7 +250,7 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 					continue
 				}
 				if r.Text != "" {
-					skia.DrawText(childPainter.dst, r.Face.Scaled(childPainter.s), r.Text, r.X*childPainter.s, math.Round(ln.Baseline*childPainter.s), r.Color)
+					skia.DrawText(childPainter.dst, r.Face.Scaled(childPainter.s), r.Text, r.X*childPainter.s, math.Round((ln.Baseline+childPainter.offY)*childPainter.s), r.Color)
 				}
 			}
 		}
@@ -232,13 +261,17 @@ func (p painter) box(b *layout.Box, clipRad float64) {
 		childClip = math.Max(0, ownRad-b.BorderW[0])
 	}
 	if !clippedOut {
+		nextParentBottom := parentBottom
+		if !isRoot && b.H > 0 {
+			nextParentBottom = by + b.H
+		}
 		for _, c := range b.Children {
 			cClip := 0.0
 			// Only propagate parent rounded clip onto non-positioned children filling the container.
 			if childClip > 0 && (c.Style == nil || (c.Style.Position != "absolute" && c.Style.Position != "fixed")) {
 				cClip = childClip
 			}
-			childPainter.box(c, cClip)
+			childPainter.box(c, cClip, nextParentBottom)
 		}
 	}
 	if deferBorder {

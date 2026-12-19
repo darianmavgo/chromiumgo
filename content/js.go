@@ -952,6 +952,67 @@ func (p *Page) hostCall(a []any) (any, error) {
 			}
 		}
 		return nil, nil
+	case "idbStores":
+		if p.store != nil && p.origin != "" && len(a) > 1 {
+			if list, err := p.store.IDBStores(p.ctxOrBG(), p.origin, fmt.Sprint(a[1])); err == nil {
+				b, _ := json.Marshal(list)
+				return string(b), nil
+			}
+		}
+		return "[]", nil
+	case "idbCreateStore":
+		if p.store != nil && p.origin != "" && len(a) > 4 {
+			_ = p.store.IDBCreateStore(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3]), toIntAny(a[4]))
+		}
+		return true, nil
+	case "idbDeleteStore":
+		if p.store != nil && p.origin != "" && len(a) > 2 {
+			_ = p.store.IDBDeleteStore(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2]))
+		}
+		return true, nil
+	case "idbDeleteDB":
+		if p.store != nil && p.origin != "" && len(a) > 1 {
+			_ = p.store.IDBDeleteDB(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]))
+		}
+		return true, nil
+	case "idbGet":
+		if p.store != nil && p.origin != "" && len(a) > 3 {
+			if v, ok, err := p.store.IDBGet(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3])); err == nil && ok {
+				return v, nil
+			}
+		}
+		return nil, nil
+	case "idbPut":
+		if p.store != nil && p.origin != "" && len(a) > 4 {
+			_ = p.store.IDBPut(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3]), fmt.Sprint(a[4]))
+		}
+		return true, nil
+	case "idbDelete":
+		if p.store != nil && p.origin != "" && len(a) > 3 {
+			_ = p.store.IDBDelete(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2]), fmt.Sprint(a[3]))
+		}
+		return true, nil
+	case "idbClear":
+		if p.store != nil && p.origin != "" && len(a) > 2 {
+			_ = p.store.IDBClear(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2]))
+		}
+		return true, nil
+	case "idbGetAll":
+		if p.store != nil && p.origin != "" && len(a) > 2 {
+			if vals, err := p.store.IDBGetAll(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2])); err == nil {
+				b, _ := json.Marshal(vals)
+				return string(b), nil
+			}
+		}
+		return "[]", nil
+	case "idbKeys":
+		if p.store != nil && p.origin != "" && len(a) > 2 {
+			if keys, err := p.store.IDBKeys(p.ctxOrBG(), p.origin, fmt.Sprint(a[1]), fmt.Sprint(a[2])); err == nil {
+				b, _ := json.Marshal(keys)
+				return string(b), nil
+			}
+		}
+		return "[]", nil
 	case "storageGet":
 		if len(a) > 1 {
 			k := fmt.Sprint(a[1])

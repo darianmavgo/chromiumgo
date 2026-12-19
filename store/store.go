@@ -92,6 +92,22 @@ func (s *Store) migrate() error {
 			title   TEXT NOT NULL,
 			created INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS idb_stores (
+			origin     TEXT NOT NULL,
+			db_name    TEXT NOT NULL,
+			store_name TEXT NOT NULL,
+			key_path   TEXT NOT NULL DEFAULT '',
+			version    INTEGER NOT NULL DEFAULT 1,
+			PRIMARY KEY (origin, db_name, store_name)
+		);
+		CREATE TABLE IF NOT EXISTS idb_records (
+			origin     TEXT NOT NULL,
+			db_name    TEXT NOT NULL,
+			store_name TEXT NOT NULL,
+			rec_key    TEXT NOT NULL,
+			value_json TEXT NOT NULL,
+			PRIMARY KEY (origin, db_name, store_name, rec_key)
+		);
 	`)
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
