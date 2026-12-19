@@ -24,6 +24,47 @@ profile: store (settings, files) + net/cache, one SQLite file
 | `blink/paint` | Blink paint | Walks boxes into raster ops |
 | `skia` | `third_party/skia` (software) | Fonts, image decode, pixel fills |
 | `v8/wasm` | V8 Wasm + Blink canvas bindings | wazero. JS is not in this package yet |
+| `browser` | `chrome/browser/` | Multi-tab session, omnibox, history, bookmarks, input hit-testing |
+| `ui/markup` | Declarative UI emitter | Emits WPF XAML (Win11) and SwiftUI markup (macOS) from `browser.StateSnapshot` |
+| `ipc/uilink` | GoDeep UILink transport | Framed JSON IPC over `AF_UNIX` `socketpair` (Unix/macOS) or `stdin`/`stdout` pipes (Windows) |
+| `ipc/host` | Browser host service | Single-owner goroutine serving `ui.view`, `ui.input`, navigation, and double-buffered RGBA `frame` notices |
+| `windows-app` | Thin Windows 11 WPF host | Loads Go-emitted XAML via `XamlReader.Parse`, blits RGBA frames, forwards input events |
+| `mac-app` | macOS SwiftUI/AppKit host | Native macOS window, Retina RGBA viewport, DevTools, and SwiftUI chrome |
+
+## Native UI Architecture (Go-Driven XAML & SwiftUI)
+
+ChromiumGo adopts [GoDeep](https://github.com/darianmavgo/godeep)'s **UILink + server-driven native markup** architecture. Rather than duplicating browser logic in C# and Swift, **Go owns all state, rendering, and UI structure**, while each OS provides a thin native host that renders the markup and blits pixels.
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Go Engine Process (chromiumgo-engine, CGO_ENABLED=0)                 │
+│   blink + skia + v8/js + v8/wasm + net + store + browser.Session     │
+│   ui/markup.RenderXAML(state)     ──▶ WPF XAML  (Windows 11)         │
+│   ui/markup.RenderSwiftUI(state)  ──▶ SwiftUI   (macOS)              │
+│   ipc/host.Service: ui.view, ui.input, input.*, frame notices (RGBA) │
+└───────────────────────────────▲──────────────────────────────────────┘
+                                │ UILink v1 ([uint32 BE len][JSON])
+                                │   macOS/Unix: inherited AF_UNIX socketpair (fd 3)
+                                │   Windows 11: redirected stdin/stdout (--ui-stdio)
+           ┌────────────────────┴────────────────────┐
+           ▼                                         ▼
+┌─────────────────────────────┐           ┌─────────────────────────────┐
+│ Windows 11 Host             │           │ macOS Host                  │
+│ windows-app/Program.cs      │           │ mac-app/Sources/            │
+│ (Thin WPF XAML shell)       │           │ (SwiftUI + AppKit shell)    │
+│ • XamlReader.Parse(xaml)    │           │ • Renders SwiftUI chrome    │
+│ • WriteableBitmap RGBA blit │           │ • CGImage Retina RGBA blit  │
+│ • Forwards clicks/keys/url  │           │ • Forwards clicks/keys/url  │
+└─────────────────────────────┘           └─────────────────────────────┘
+```
+
+### Responsibility Split
+
+| Layer | Where | Responsible for | NOT responsible for |
+|---|---|---|---|
+| **Go code** | `cmd/chromiumgo-engine`, `browser/`, `ui/markup/`, `ipc/host/`, `ipc/uilink/`, `blink/`, `skia/`, `v8/`, `net/`, `store/` | **Everything about the browser and its UI structure:** HTML/CSS/JS/Wasm execution, layout & RGBA rasterization, multi-tab state, omnibox resolution, history/bookmarks/SQLite profile, emitting declarative **XAML** (`RenderXAML`) and **SwiftUI** (`RenderSwiftUI`) markup, and interpreting `ui.input` actions by element `x:Name`. | OS window creation, native widget drawing, platform event loops, CGO. |
+| **Windows 11 code** | `windows-app/Program.cs`, `windows-app/build.ps1`, `tools/devloop.ps1` | **Thin WPF XAML host (`ChromiumGoUI.exe`):** compiles with built-in Windows `csc.exe` (zero external SDKs), spawns `chromiumgo-engine.exe --ui-stdio`, calls `ui.view {"format":"xaml"}`, parses Go-emitted XAML with `XamlReader.Parse`, converts double-buffered RGBA frames to `WriteableBitmap` (`viewport_image`), and forwards button clicks (`x:Name`), omnibox Enter, mouse/wheel/resize, and shortcuts back to Go via `ui.input` / `input.*`. | Tab logic, URL parsing, navigation rules, layout, or hardcoding browser chrome views. |
+| **SwiftUI / macOS code** | `mac-app/Sources/` | **Native macOS host (`ChromiumGo.app`):** spawns `chromiumgo-engine --ui-fd 3` over an inherited `AF_UNIX` `socketpair`, renders native macOS window chrome & Retina `CGImage` viewport from double-buffered RGBA frames, and routes user actions/shortcuts to Go over UILink. *(Being converged toward consuming Go-emitted SwiftUI markup via `ui.view {"format":"swiftui"}` so macOS and Windows 11 share the same single-source-of-truth Go UI.)* | Engine logic, networking, DOM/JS/CSS, or profile storage. |
 
 ## Networking and cache
 
