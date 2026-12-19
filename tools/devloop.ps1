@@ -18,10 +18,39 @@ try {
         "build" {
             & "$Root\windows-app\build.ps1" -OutDir $OutDir
         }
+        "stop" {
+            Get-Process ChromiumGoUI, chromiumgo-engine -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
         "run" {
             & "$Root\windows-app\build.ps1" -OutDir $OutDir
             Write-Host "Launching ChromiumGoUI.exe on Windows 11..."
-            Start-Process -FilePath "$Root\$UIBin" -ArgumentList $Rest
+            if ($Rest -and $Rest.Count -gt 0) {
+                Start-Process -FilePath "$Root\$UIBin" -ArgumentList $Rest
+            } else {
+                Start-Process -FilePath "$Root\$UIBin"
+            }
+        }
+        "install" {
+            if ($Rest -and $Rest.Count -gt 0) {
+                & "$Root\windows-app\install.ps1" @Rest
+            } else {
+                & "$Root\windows-app\install.ps1"
+            }
+        }
+        "watch" {
+            $air = Get-Command air -ErrorAction SilentlyContinue
+            $airBin = if ($air) { $air.Source } else { Join-Path (go env GOPATH) "bin\air.exe" }
+            if (-not (Test-Path $airBin)) {
+                Write-Host "Installing air (github.com/air-verse/air@latest)..."
+                go install github.com/air-verse/air@latest
+                if ($LASTEXITCODE -ne 0) { throw "go install air failed" }
+            }
+            Write-Host "Starting air hot-reload loop (.air.win11.toml)..."
+            if ($Rest -and $Rest.Count -gt 0) {
+                & $airBin -c "$Root\.air.win11.toml" @Rest
+            } else {
+                & $airBin -c "$Root\.air.win11.toml"
+            }
         }
         "smoke" {
             & "$Root\windows-app\build.ps1" -OutDir $OutDir
@@ -76,10 +105,13 @@ try {
         }
         default {
             Write-Host "usage: .\tools\devloop.ps1 <command> [args...]"
-            Write-Host "  build                  Build chromiumgo-engine.exe + ChromiumGoUI.exe (Win11 WPF XAML)"
+            Write-Host "  build                  Build chromiumgo-engine.exe + ChromiumGoUI.exe (Win11 WPF XAML + Protobuf)"
+            Write-Host "  install                Install ChromiumGo to %LOCALAPPDATA%\Programs\ChromiumGo + Start Menu"
+            Write-Host "  watch                  Hot-reload ChromiumGo on .go/.cs/.xaml/.proto saves via air (.air.win11.toml)"
+            Write-Host "  stop                   Stop running ChromiumGoUI / chromiumgo-engine processes"
             Write-Host "  run [url]              Build and launch ChromiumGoUI.exe on Windows 11"
-            Write-Host "  smoke                  Build and run Win11 XAML + RGBA frame smoke test"
-            Write-Host "  probe <url> [flags]    Headless uictl probe via chromiumgo-engine.exe --ui-stdio"
+            Write-Host "  smoke                  Build and run Win11 protobuf + XAML smoke test"
+            Write-Host "  probe <url> [flags]    Headless uictl probe via chromiumgo-engine.exe"
             Write-Host "  test [packages...]     Run CGO_ENABLED=0 go build ./... and go test -count=1"
             Write-Host "  ship <message>         Test, smoke-test Win11, commit, rebase, and push to main"
         }

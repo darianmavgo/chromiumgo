@@ -1,0 +1,28 @@
+# Air hot-reload config for ChromiumGo on Windows 11 (modeled on godeep/.air.win11.toml).
+# Run via: .\tools\devloop.ps1 watch
+# Each save to .go / .cs / .xaml / .proto stops any running ChromiumGoUI.exe,
+# rebuilds chromiumgo-engine.exe + ChromiumGoUI.exe, and relaunches the window.
+
+root = "."
+tmp_dir = "bin/air-win11"
+
+[build]
+  pre_cmd = ["powershell -NoProfile -ExecutionPolicy Bypass -File tools/devloop.ps1 stop"]
+  cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File windows-app/build.ps1"
+  entrypoint = ["bin/windows-amd64/ChromiumGoUI.exe"]
+  post_cmd = ["powershell -NoProfile -ExecutionPolicy Bypass -File tools/devloop.ps1 stop"]
+  delay = 400
+  include_ext = ["go", "cs", "xaml", "proto"]
+  exclude_dir = ["bin", "docs", "examples", ".git", "mac-app", "benchmarks", "experiments", "tools/jsbench"]
+  exclude_regex = ["_test\\.go$"]
+  exclude_unchanged = true
+  follow_symlink = false
+  stop_on_error = true
+  send_interrupt = false
+  kill_delay = "2s"
+
+[log]
+  time = true
+
+[misc]
+  clean_on_exit = false
