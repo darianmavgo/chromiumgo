@@ -94,6 +94,7 @@ type Page struct {
 	stylesDirty         bool
 	dirtyStyleNodes     []*dom.Node
 	boxDirty            bool
+	frameDirty          bool
 	lastBox             *layout.Box
 	lastWidth           float64
 	viewportW           float64

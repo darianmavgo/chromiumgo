@@ -373,6 +373,7 @@ func (p *Page) InvalidateSheets() {
 	p.sheetsDirty = true
 	p.stylesDirty = true
 	p.boxDirty = true
+	p.frameDirty = true
 	p.ruleSet = nil
 	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
 }
@@ -680,6 +681,7 @@ func (p *Page) ScrollTo(x, y float64) {
 func (p *Page) Changed() {
 	p.stylesDirty = true
 	p.boxDirty = true
+	p.frameDirty = true
 	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
 }
 
@@ -687,12 +689,14 @@ func (p *Page) Changed() {
 // RefreshStyles will skip relayout if only paint-only properties changed.
 func (p *Page) StyleChanged() {
 	p.stylesDirty = true
+	p.frameDirty = true
 	p.dirtyStyleNodes = p.dirtyStyleNodes[:0]
 }
 
 // StyleChangedNode marks a single element's subtree for incremental style recalc.
 func (p *Page) StyleChangedNode(n *dom.Node) {
 	p.stylesDirty = true
+	p.frameDirty = true
 	if n == nil || p.boxDirty {
 		return
 	}
@@ -984,7 +988,7 @@ func (p *Page) hostCall(a []any) (any, error) {
 		}
 		ctx := p.ctxOrBG()
 		resolvedURL := u.String()
-		reqPreview := previewText(string(bodyBytes), 2048)
+		reqPreview := previewText(string(bodyBytes), 16384)
 		start := time.Now()
 		rt := p.Runtime
 		if rt == nil {
@@ -1339,11 +1343,12 @@ func (p *Page) ConsumeDOMChanged() bool {
 		return false
 	}
 	p.FlushCanvases()
-	changed := p.stylesDirty || p.boxDirty
+	changed := p.frameDirty || p.stylesDirty || p.boxDirty
 	if p.stylesDirty {
 		p.RefreshStyles()
 	}
 	p.boxDirty = false
+	p.frameDirty = false
 	return changed
 }
 

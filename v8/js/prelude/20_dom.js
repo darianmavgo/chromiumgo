@@ -589,18 +589,68 @@
     }
     getAttributeNames() { const a = D("attrs", this[ID]); const out = []; for (let i = 0; i < a.length; i += 2) out.push(a[i]); return out; }
     get attributes() {
-      const a = D("attrs", this[ID]);
-      const list = [];
-      for (let i = 0; i < a.length; i += 2) list.push(new Attr(this, a[i], a[i + 1]));
-      list.getNamedItem = (n) => list.find((x) => x.name === String(n).toLowerCase()) || null;
-      list.item = (i) => list[i] || null;
-      list.removeNamedItem = (n) => this.removeAttribute(n);
-      list.setNamedItem = (at) => this.setAttribute(at.name, at.value);
-      for (const at of list) if (!(at.name in list)) Object.defineProperty(list, at.name, { value: at });
-      return list;
+      const el = this;
+      const snapshot = () => {
+        const a = D("attrs", el[ID]);
+        const list = [];
+        for (let i = 0; i < a.length; i += 2) list.push(new Attr(el, a[i], a[i + 1]));
+        return list;
+      };
+      const methods = {
+        getNamedItem(n) { const k = String(n).toLowerCase(); return snapshot().find((x) => x.name === k) || null; },
+        item(i) { return snapshot()[i] || null; },
+        removeNamedItem(n) { const old = el.getAttributeNode(n); el.removeAttribute(n); return old; },
+        setNamedItem(at) { el.setAttribute(at.name, at.value); return null; },
+        [Symbol.iterator]() { return snapshot()[Symbol.iterator](); },
+      };
+      return new Proxy(methods, {
+        get(target, prop) {
+          if (prop === "length") return D("attrs", el[ID]).length >> 1;
+          if (prop in target) return target[prop];
+          if (typeof prop === "string") {
+            const idx = Number(prop);
+            if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+              return snapshot()[idx];
+            }
+            return target.getNamedItem(prop) || undefined;
+          }
+          return undefined;
+        },
+        has(target, prop) {
+          if (prop === "length" || prop in target) return true;
+          if (typeof prop === "string") {
+            const idx = Number(prop);
+            if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+              return idx < (D("attrs", el[ID]).length >> 1);
+            }
+            return el.hasAttribute(prop);
+          }
+          return false;
+        },
+        ownKeys() {
+          const list = snapshot();
+          const keys = [];
+          for (let i = 0; i < list.length; i++) keys.push(String(i));
+          return keys;
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          const idx = Number(prop);
+          if (typeof prop === "string" && Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+            const list = snapshot();
+            if (idx < list.length) {
+              return { value: list[idx], writable: false, enumerable: true, configurable: true };
+            }
+          }
+          return undefined;
+        },
+      });
     }
     getAttributeNode(n) { return this.hasAttribute(n) ? new Attr(this, String(n).toLowerCase(), this.getAttribute(n)) : null; }
     setAttributeNode(a) { this.setAttribute(a.name, a.value); return null; }
+    removeAttributeNode(a) {
+      if (a && typeof a.name === "string") this.removeAttribute(a.name);
+      return a || null;
+    }
     get innerHTML() { return D("innerHTML", this[ID]); }
     set innerHTML(v) {
       const removed = observers.length ? Array.from(this.childNodes) : null;

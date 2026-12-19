@@ -365,29 +365,33 @@
           };
         }
       },
-      DateTimeFormat: class DateTimeFormat {
-        constructor(loc, opts) {
+      DateTimeFormat: (() => {
+        function DateTimeFormat(loc, opts) {
+          if (!(this instanceof DateTimeFormat)) return new DateTimeFormat(loc, opts);
           this._locale = pickLocale(loc);
           this._opts = Object.assign({ timeZone: "UTC", calendar: "gregory", numberingSystem: "latn" }, opts || {});
         }
-        format(d) {
+        DateTimeFormat.prototype.format = function (d) {
           const dt = d instanceof Date ? d : new Date(d ?? Date.now());
           return isNaN(dt.getTime()) ? "Invalid Date" : dt.toISOString().slice(0, 10);
-        }
-        formatToParts(d) { return [{ type: "literal", value: this.format(d) }]; }
-        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
-        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
-      },
-      NumberFormat: class NumberFormat {
-        constructor(loc, opts) {
+        };
+        DateTimeFormat.prototype.formatToParts = function (d) { return [{ type: "literal", value: this.format(d) }]; };
+        DateTimeFormat.prototype.resolvedOptions = function () { return Object.assign({ locale: this._locale }, this._opts); };
+        DateTimeFormat.supportedLocalesOf = function (locs) { return IntlObj.getCanonicalLocales(locs); };
+        return DateTimeFormat;
+      })(),
+      NumberFormat: (() => {
+        function NumberFormat(loc, opts) {
+          if (!(this instanceof NumberFormat)) return new NumberFormat(loc, opts);
           this._locale = pickLocale(loc);
           this._opts = Object.assign({ style: "decimal", numberingSystem: "latn" }, opts || {});
         }
-        format(n) { return String(Number(n)); }
-        formatToParts(n) { return [{ type: "integer", value: this.format(n) }]; }
-        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
-        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
-      },
+        NumberFormat.prototype.format = function (n) { return String(Number(n)); };
+        NumberFormat.prototype.formatToParts = function (n) { return [{ type: "integer", value: this.format(n) }]; };
+        NumberFormat.prototype.resolvedOptions = function () { return Object.assign({ locale: this._locale }, this._opts); };
+        NumberFormat.supportedLocalesOf = function (locs) { return IntlObj.getCanonicalLocales(locs); };
+        return NumberFormat;
+      })(),
       RelativeTimeFormat: class RelativeTimeFormat {
         constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
         format(v, unit) { return `${v} ${unit}`; }
@@ -401,12 +405,17 @@
         resolvedOptions() { return Object.assign({ locale: this._locale, pluralCategories: ["one", "other"] }, this._opts); }
         static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
       },
-      Collator: class Collator {
-        constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
-        compare(a, b) { a = String(a); b = String(b); return a < b ? -1 : a > b ? 1 : 0; }
-        resolvedOptions() { return Object.assign({ locale: this._locale }, this._opts); }
-        static supportedLocalesOf(locs) { return IntlObj.getCanonicalLocales(locs); }
-      },
+      Collator: (() => {
+        function Collator(loc, opts) {
+          if (!(this instanceof Collator)) return new Collator(loc, opts);
+          this._locale = pickLocale(loc);
+          this._opts = opts || {};
+        }
+        Collator.prototype.compare = function (a, b) { a = String(a); b = String(b); return a < b ? -1 : a > b ? 1 : 0; };
+        Collator.prototype.resolvedOptions = function () { return Object.assign({ locale: this._locale }, this._opts); };
+        Collator.supportedLocalesOf = function (locs) { return IntlObj.getCanonicalLocales(locs); };
+        return Collator;
+      })(),
       ListFormat: class ListFormat {
         constructor(loc, opts) { this._locale = pickLocale(loc); this._opts = opts || {}; }
         format(list) { return Array.from(list || []).join(", "); }

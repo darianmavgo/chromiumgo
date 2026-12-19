@@ -57,6 +57,8 @@ func main() {
 	userAgent := flag.String("user-agent", "", "set User-Agent preset or custom string (use \"default\" to reset)")
 	clickXY := flag.String("click", "", "click at CSS coordinates x,y (e.g. 350,275)")
 	doAutofill := flag.Bool("autofill", false, "query autofill suggestions for the focused field and apply the top match")
+	waitDur := flag.Duration("wait", 0, "extra duration to wait after page load before inspecting/screenshotting (e.g. 3s)")
+	showBodies := flag.Bool("bodies", false, "include request/response body previews with --network")
 	flag.Parse()
 
 	useAttach := *attach || *sockPath != ""
@@ -161,6 +163,9 @@ func main() {
 			}
 		}
 	}
+	if *waitDur > 0 {
+		time.Sleep(*waitDur)
+	}
 
 	var st browser.StateSnapshot
 	if err := cli.Call(ctx, host.MethodStateGet, nil, &st, nil); err == nil {
@@ -239,6 +244,14 @@ func main() {
 					line += " ERR=" + n.Error
 				}
 				fmt.Println(line)
+				if *showBodies {
+					if n.ReqBody != "" {
+						fmt.Printf("  req: %s\n", n.ReqBody)
+					}
+					if n.ResBody != "" {
+						fmt.Printf("  res: %s\n", n.ResBody)
+					}
+				}
 			}
 		}
 	}
