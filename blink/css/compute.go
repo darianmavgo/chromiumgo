@@ -638,7 +638,7 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			}
 			consider(Decl{Prop: "width", Value: wa}, OriginAuthor, [3]int{0, 0, 0}, -1)
 		}
-		if n.Tag == "table" && strings.EqualFold(strings.TrimSpace(n.Get("align")), "center") {
+		if n.Tag == "table" && (strings.EqualFold(strings.TrimSpace(n.Get("align")), "center") || (n.Parent != nil && n.Parent.Tag == "center")) {
 			consider(Decl{Prop: "margin-left", Value: "auto"}, OriginAuthor, [3]int{0, 0, 0}, -1)
 			consider(Decl{Prop: "margin-right", Value: "auto"}, OriginAuthor, [3]int{0, 0, 0}, -1)
 		}

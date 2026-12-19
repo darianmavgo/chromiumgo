@@ -240,7 +240,7 @@ h2 { font-size: 15px; color: #94a3b8; margin: 24px 0 12px 0; }
 <div class="hero">
 <img class="logo" src="%s" width="104" height="104" alt="ChromiumGo">
 <div><h1>ChromiumGo</h1>
-<p class="sub">Pure-Go browser engine + native macOS UI over GoDeep-style AF_UNIX UILink IPC.</p></div>
+<p class="sub">Pure-Go browser engine + native OS UI over GoDeep Protobuf / UILink IPC.</p></div>
 </div>
 <h2>Quick Launch</h2>
 <div class="pills">%s</div>

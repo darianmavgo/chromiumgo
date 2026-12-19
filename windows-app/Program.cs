@@ -582,6 +582,9 @@ namespace ChromiumGo.Win11
             if (parsed == null) return;
 
             _xamlRoot = parsed;
+            string winTitle = _xamlRoot.Tag as string;
+            if (!string.IsNullOrEmpty(winTitle))
+                Title = winTitle;
             _viewportImage = _xamlRoot.FindName("viewport_image") as Image;
             _viewportHost = _xamlRoot.FindName("viewport_host") as Border;
 

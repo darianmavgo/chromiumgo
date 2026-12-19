@@ -61,8 +61,12 @@ func activeTab(state browser.StateSnapshot) browser.TabInfo {
 func RenderXAML(state browser.StateSnapshot) string {
 	act := activeTab(state)
 
+	winTitle := strings.TrimSpace(act.Title)
+	if winTitle == "" {
+		winTitle = "New Tab"
+	}
 	var b strings.Builder
-	b.WriteString(`<DockPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" LastChildFill="True" Background="#1E1E1E">`)
+	fmt.Fprintf(&b, `<DockPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" LastChildFill="True" Background="#1E1E1E" Tag="%s">`, EscapeXAMLAttr(winTitle+" — ChromiumGo"))
 	b.WriteString("\n")
 	// Dark Fluent styles so disabled buttons stay dark (instead of WPF's default white/gray)
 	// and buttons/omnibox get crisp Windows 11 rounded corners + hover states.
@@ -109,16 +113,18 @@ func RenderXAML(state browser.StateSnapshot) string {
   </DockPanel.Resources>
 `)
 
-	// 1. Tab strip (top)
+	// 1. Tab strip (top) — active tab merges seamlessly into #292A2D toolbar below.
 	b.WriteString(`  <Border DockPanel.Dock="Top" Background="#202124" BorderBrush="#33363A" BorderThickness="0,0,0,1" Padding="6,6,6,0">` + "\n")
 	b.WriteString(`    <StackPanel Orientation="Horizontal">` + "\n")
 	for _, t := range state.Tabs {
 		isActive := t.ID == state.ActiveTabID
-		bg := "#2B2D31"
-		fg := "#B8BDC7"
+		bg := "#26282C"
+		fg := "#9AA0A6"
+		margin := "0,0,4,0"
 		if isActive {
-			bg = "#35373C"
+			bg = "#292A2D"
 			fg = "#FFFFFF"
+			margin = "0,0,4,-1"
 		}
 		title := strings.TrimSpace(t.Title)
 		if title == "" {
@@ -133,7 +139,7 @@ func RenderXAML(state browser.StateSnapshot) string {
 		if t.Loading {
 			title = "⟳ " + title
 		}
-		fmt.Fprintf(&b, `      <Border Background="%s" CornerRadius="6,6,0,0" Margin="0,0,4,0" Padding="8,4">`+"\n", bg)
+		fmt.Fprintf(&b, `      <Border Background="%s" CornerRadius="8,8,0,0" Margin="%s" Padding="10,5">`+"\n", bg, margin)
 		b.WriteString(`        <StackPanel Orientation="Horizontal">` + "\n")
 		fmt.Fprintf(&b, `          <Button x:Name="tab_select_%d" Content="%s" Foreground="%s" Background="Transparent" BorderThickness="0" Padding="2,2,8,2" FontSize="12" Cursor="Hand"/>`+"\n",
 			t.ID, EscapeXAMLAttr(title), fg)
