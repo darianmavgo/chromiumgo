@@ -14,9 +14,7 @@ shift || true
 
 case "$cmd" in
   attach)
-    if [[ ! -x bin/chromiumgo-uictl ]]; then
-      CGO_ENABLED=0 go build -o bin/chromiumgo-uictl ./cmd/chromiumgo-uictl
-    fi
+    CGO_ENABLED=0 go build -o bin/chromiumgo-uictl ./cmd/chromiumgo-uictl
     exec ./bin/chromiumgo-uictl --attach "$@"
     ;;
   probe)
