@@ -74,6 +74,9 @@ type Style struct {
 	GridTemplateCols  string
 	GridTemplateAreas string
 	GridArea          string
+	GridColumn        string
+	GridColumnStart   string
+	GridColumnEnd     string
 
 	Vars map[string]string
 }
@@ -103,7 +106,9 @@ func (a *Style) LayoutEqual(b *Style) bool {
 		a.FlexGrow == b.FlexGrow && a.FlexShrink == b.FlexShrink && a.FlexBasis == b.FlexBasis &&
 		a.Order == b.Order && a.Gap == b.Gap && a.RowGap == b.RowGap && a.ColGap == b.ColGap &&
 		a.GridTemplateCols == b.GridTemplateCols && a.GridTemplateAreas == b.GridTemplateAreas &&
-		a.GridArea == b.GridArea && a.AspectRatio == b.AspectRatio &&
+		a.GridArea == b.GridArea && a.GridColumn == b.GridColumn &&
+		a.GridColumnStart == b.GridColumnStart && a.GridColumnEnd == b.GridColumnEnd &&
+		a.AspectRatio == b.AspectRatio &&
 		a.Transform == b.Transform && a.Visibility == b.Visibility
 }
 
@@ -972,6 +977,30 @@ func Compute(n *dom.Node, parent *Style, rules []Rule) *Style {
 			st.GridArea = w.parsed.strVal
 		} else {
 			st.GridArea = strings.TrimSpace(strVal(propGridArea))
+		}
+	}
+	if has(propGridColumn) {
+		w := wins[propGridColumn]
+		if !w.parsed.hasVar {
+			st.GridColumn = w.parsed.strVal
+		} else {
+			st.GridColumn = strings.TrimSpace(strVal(propGridColumn))
+		}
+	}
+	if has(propGridColumnStart) {
+		w := wins[propGridColumnStart]
+		if !w.parsed.hasVar {
+			st.GridColumnStart = w.parsed.strVal
+		} else {
+			st.GridColumnStart = strings.TrimSpace(strVal(propGridColumnStart))
+		}
+	}
+	if has(propGridColumnEnd) {
+		w := wins[propGridColumnEnd]
+		if !w.parsed.hasVar {
+			st.GridColumnEnd = w.parsed.strVal
+		} else {
+			st.GridColumnEnd = strings.TrimSpace(strVal(propGridColumnEnd))
 		}
 	}
 	if has(propBorderRadius) {

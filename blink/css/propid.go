@@ -47,6 +47,9 @@ const (
 	propGridTemplateCols
 	propGridTemplateAreas
 	propGridArea
+	propGridColumn
+	propGridColumnStart
+	propGridColumnEnd
 	propBorderRadius
 	propOverflow
 	propAspectRatio
@@ -118,6 +121,9 @@ var propByName = map[string]propID{
 	"grid-template-columns": propGridTemplateCols,
 	"grid-template-areas":   propGridTemplateAreas,
 	"grid-area":             propGridArea,
+	"grid-column":           propGridColumn,
+	"grid-column-start":     propGridColumnStart,
+	"grid-column-end":       propGridColumnEnd,
 	"border-radius":         propBorderRadius,
 	"overflow":              propOverflow,
 	"aspect-ratio":          propAspectRatio,
@@ -256,7 +262,7 @@ func preparseDecl(prop, val string) declParsed {
 		}
 	case propTransform:
 		dp.strVal = strings.TrimSpace(val)
-	case propGridTemplateCols, propGridTemplateAreas, propGridArea:
+	case propGridTemplateCols, propGridTemplateAreas, propGridArea, propGridColumn, propGridColumnStart, propGridColumnEnd:
 		dp.strVal = strings.TrimSpace(val)
 	case propOverflow:
 		dp.strVal = "visible"

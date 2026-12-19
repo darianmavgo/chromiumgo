@@ -202,6 +202,22 @@ func splitTopCommas(s string) []string {
 	return out
 }
 
+// EvalCalcNumber evaluates a unitless integer/number or calc(...) expression (e.g. "calc(6 - 2 + 1)").
+func EvalCalcNumber(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	if v, err := strconv.ParseFloat(s, 64); err == nil {
+		return v, true
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "calc(") && strings.HasSuffix(s, ")") {
+		return evalCalcExpr(s[5:len(s)-1], RootFontSize, 0)
+	}
+	return 0, false
+}
+
 // evalCalcExpr evaluates a CSS calc() expression (+, -, *, /, parentheses, lengths, numbers).
 func evalCalcExpr(expr string, fontSize, percentBase float64) (float64, bool) {
 	p := calcParser{s: expr, fontSize: fontSize, percentBase: percentBase}

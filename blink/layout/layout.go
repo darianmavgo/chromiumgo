@@ -210,8 +210,25 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 				mw -= pad[1] + pad[3] + bw[1] + bw[3]
 			}
 			if mw >= 0 && contentW > mw {
+				if isRepl && st.Height.Unit == css.UnitAuto && contentW > 0 {
+					specH = specH * mw / contentW
+				}
 				contentW = mw
 				widthSet = true
+			}
+		}
+	}
+	if isRepl && st.MaxHeight.Unit != css.UnitAuto {
+		if mh, ok := css.Resolve(st.MaxHeight, font, cbH); ok {
+			if st.BoxSizing == "border-box" {
+				mh -= pad[0] + pad[2] + bw[0] + bw[2]
+			}
+			if mh >= 0 && specH > mh {
+				if st.Width.Unit == css.UnitAuto && specH > 0 {
+					contentW = contentW * mh / specH
+				}
+				specH = mh
+				heightSet = true
 			}
 		}
 	}
@@ -840,25 +857,150 @@ func (e *engine) layoutGrid(b *Box, n *dom.Node, st *css.Style, contentX, conten
 	}
 
 	cy := contentY
-	for rowStart := 0; rowStart < len(items); rowStart += ncols {
-		rowMaxH := 0.0
-		for col := 0; col < ncols && rowStart+col < len(items); col++ {
-			it := items[rowStart+col]
-			child := e.layoutBlock(it, colX[col], cy, colWidths[col], -1)
-			if child == nil {
-				continue
+	curCol := 0
+	rowMaxH := 0.0
+	hasRowItems := false
+	flushRow := func() {
+		if hasRowItems {
+			cy += rowMaxH + rowGap
+			rowMaxH = 0
+			curCol = 0
+			hasRowItems = false
+		}
+	}
+	for _, it := range items {
+		ist := e.style(it)
+		startCol, spanCols, explicitStart := resolveGridColPlacement(ist, ncols)
+		if explicitStart {
+			if startCol < curCol && hasRowItems {
+				flushRow()
 			}
+			curCol = startCol
+		} else if curCol+spanCols > ncols && hasRowItems {
+			flushRow()
+		}
+		if curCol < 0 {
+			curCol = 0
+		}
+		if curCol >= ncols {
+			curCol = ncols - 1
+		}
+		if curCol+spanCols > ncols {
+			spanCols = ncols - curCol
+		}
+		if spanCols < 1 {
+			spanCols = 1
+		}
+		spanW := 0.0
+		for c := curCol; c < curCol+spanCols; c++ {
+			spanW += colWidths[c]
+		}
+		if spanCols > 1 {
+			spanW += colGap * float64(spanCols-1)
+		}
+		child := e.layoutBlock(it, colX[curCol], cy, spanW, -1)
+		if child != nil {
 			b.Children = append(b.Children, child)
 			if chH := child.Margin[0] + child.H + child.Margin[2]; chH > rowMaxH {
 				rowMaxH = chH
 			}
 		}
-		cy += rowMaxH
-		if rowStart+ncols < len(items) {
-			cy += rowGap
+		hasRowItems = true
+		curCol += spanCols
+		if curCol >= ncols {
+			flushRow()
 		}
 	}
+	if hasRowItems {
+		cy += rowMaxH
+	} else if cy > contentY {
+		cy -= rowGap
+	}
 	return cy - contentY
+}
+
+// resolveGridColPlacement parses grid-column / grid-column-start / grid-column-end
+// into a 0-based start column, column span (>=1), and whether start was explicit.
+func resolveGridColPlacement(st *css.Style, ncols int) (startCol int, span int, explicitStart bool) {
+	if st == nil || ncols <= 0 {
+		return 0, 1, false
+	}
+	startStr, endStr := st.GridColumnStart, st.GridColumnEnd
+	if st.GridColumn != "" {
+		if a, b, ok := strings.Cut(st.GridColumn, "/"); ok {
+			if startStr == "" {
+				startStr = strings.TrimSpace(a)
+			}
+			if endStr == "" {
+				endStr = strings.TrimSpace(b)
+			}
+		} else if startStr == "" {
+			startStr = strings.TrimSpace(st.GridColumn)
+		}
+	}
+	parseLine := func(s string) (line int, isSpan bool, ok bool) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" || s == "auto" {
+			return 0, false, false
+		}
+		if strings.HasPrefix(s, "span") {
+			rest := strings.TrimSpace(strings.TrimPrefix(s, "span"))
+			if rest == "" {
+				return 1, true, true
+			}
+			if v, vok := css.EvalCalcNumber(rest); vok && v >= 1 {
+				return int(math.Round(v)), true, true
+			}
+			for _, f := range strings.Fields(rest) {
+				if v, err := strconv.Atoi(f); err == nil && v > 0 {
+					return v, true, true
+				}
+			}
+			return 1, true, true
+		}
+		if v, vok := css.EvalCalcNumber(s); vok && int(math.Round(v)) != 0 {
+			iv := int(math.Round(v))
+			if iv < 0 {
+				iv = ncols + 1 + iv + 1
+			}
+			return iv, false, true
+		}
+		// Numeric line (1-based positive or negative from end).
+		for _, f := range strings.Fields(s) {
+			if v, err := strconv.Atoi(f); err == nil && v != 0 {
+				if v < 0 {
+					v = ncols + 1 + v + 1
+				}
+				return v, false, true
+			}
+		}
+		return 0, false, false
+	}
+	sLine, sSpan, sOK := parseLine(startStr)
+	eLine, eSpan, eOK := parseLine(endStr)
+	switch {
+	case sOK && !sSpan && eOK && !eSpan:
+		sc := max(sLine-1, 0)
+		ec := min(eLine-1, ncols)
+		if ec <= sc {
+			return sc, 1, true
+		}
+		return sc, ec - sc, true
+	case sOK && !sSpan && eOK && eSpan:
+		return max(sLine-1, 0), max(eLine, 1), true
+	case sOK && sSpan && eOK && !eSpan:
+		ec := min(eLine-1, ncols)
+		sp := max(sLine, 1)
+		return max(ec-sp, 0), sp, true
+	case sOK && sSpan:
+		return 0, max(sLine, 1), false
+	case sOK && !sSpan:
+		return max(sLine-1, 0), 1, true
+	case eOK && eSpan:
+		return 0, max(eLine, 1), false
+	default:
+		return 0, 1, false
+	}
 }
 
 // layoutGridAreas lays out grid items according to CSS grid-template-areas and grid-area.
