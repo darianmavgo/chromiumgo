@@ -95,6 +95,7 @@ type Page struct {
 	dirtyStyleNodes     []*dom.Node
 	boxDirty            bool
 	frameDirty          bool
+	svgCache            map[*dom.Node]string
 	lastBox             *layout.Box
 	lastWidth           float64
 	viewportW           float64

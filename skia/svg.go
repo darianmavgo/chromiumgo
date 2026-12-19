@@ -30,6 +30,11 @@ func isSVG(b []byte) bool {
 // DecodeSVG rasterizes a basic SVG document (rect, circle, ellipse, polygon, path,
 // gradients) into an *image.NRGBA in pure Go (CGO_ENABLED=0).
 func DecodeSVG(b []byte) (image.Image, string, error) {
+	return DecodeSVGWithColor(b, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+}
+
+// DecodeSVGWithColor rasterizes an SVG document using currentColor for fill="currentColor".
+func DecodeSVGWithColor(b []byte, currentColor color.NRGBA) (image.Image, string, error) {
 	dec := xml.NewDecoder(bytes.NewReader(b))
 	dec.Strict = false
 
@@ -161,7 +166,7 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 						hasVB = true
 					}
 				}
-			case "clippath", "mask", "title", "desc", "metadata", "style":
+			case "clippath", "mask", "title", "desc", "metadata", "style", "symbol":
 				skipDepth++
 			case "lineargradient", "radialgradient":
 				curGradID = attrs["id"]
@@ -197,7 +202,7 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 			}
 		case xml.EndElement:
 			tag := strings.ToLower(t.Name.Local)
-			if tag == "clippath" || tag == "mask" || tag == "title" || tag == "desc" || tag == "metadata" || tag == "style" {
+			if tag == "clippath" || tag == "mask" || tag == "title" || tag == "desc" || tag == "metadata" || tag == "style" || tag == "symbol" {
 				if skipDepth > 0 {
 					skipDepth--
 				}
@@ -254,7 +259,9 @@ func DecodeSVG(b []byte) (image.Image, string, error) {
 			continue
 		}
 		var col color.NRGBA
-		if strings.HasPrefix(strings.ToLower(sh.fill), "url(#") {
+		if strings.EqualFold(sh.fill, "currentcolor") {
+			col = currentColor
+		} else if strings.HasPrefix(strings.ToLower(sh.fill), "url(#") {
 			id := strings.TrimSuffix(sh.fill[5:], ")")
 			if gc, ok := gradColors[id]; ok {
 				col = gc
@@ -569,6 +576,8 @@ func flattenSVGPath(d string, tx, ty func(float64) float64) [][][2]float64 {
 	var polys [][][2]float64
 	var cur [][2]float64
 	var cx, cy, sx, sy float64
+	var lastCPX, lastCPY float64
+	var prevCmd byte
 	flush := func() {
 		if len(cur) >= 3 {
 			polys = append(polys, cur)
@@ -707,6 +716,37 @@ func flattenSVGPath(d string, tx, ty func(float64) float64) [][][2]float64 {
 				cur = append(cur, [2]float64{tx(px), ty(py)})
 			}
 			cx, cy = x3, y3
+			lastCPX, lastCPY = x2, y2
+		case 'S', 's':
+			x2, ok1 := readNum()
+			y2, ok2 := readNum()
+			x3, ok3 := readNum()
+			y3, ok4 := readNum()
+			if !(ok1 && ok2 && ok3 && ok4) {
+				i++
+				continue
+			}
+			if cmd == 's' {
+				x2 += cx
+				y2 += cy
+				x3 += cx
+				y3 += cy
+			}
+			x1, y1 := cx, cy
+			if prevCmd == 'C' || prevCmd == 'c' || prevCmd == 'S' || prevCmd == 's' {
+				x1 = 2*cx - lastCPX
+				y1 = 2*cy - lastCPY
+			}
+			x0, y0 := cx, cy
+			for step := 1; step <= 8; step++ {
+				t := float64(step) / 8.0
+				u := 1 - t
+				px := u*u*u*x0 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3
+				py := u*u*u*y0 + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3
+				cur = append(cur, [2]float64{tx(px), ty(py)})
+			}
+			cx, cy = x3, y3
+			lastCPX, lastCPY = x2, y2
 		case 'Q', 'q':
 			x1, ok1 := readNum()
 			y1, ok2 := readNum()
@@ -731,13 +771,129 @@ func flattenSVGPath(d string, tx, ty func(float64) float64) [][][2]float64 {
 				cur = append(cur, [2]float64{tx(px), ty(py)})
 			}
 			cx, cy = x2, y2
+			lastCPX, lastCPY = x1, y1
+		case 'T', 't':
+			x2, ok1 := readNum()
+			y2, ok2 := readNum()
+			if !(ok1 && ok2) {
+				i++
+				continue
+			}
+			if cmd == 't' {
+				x2 += cx
+				y2 += cy
+			}
+			x1, y1 := cx, cy
+			if prevCmd == 'Q' || prevCmd == 'q' || prevCmd == 'T' || prevCmd == 't' {
+				x1 = 2*cx - lastCPX
+				y1 = 2*cy - lastCPY
+			}
+			x0, y0 := cx, cy
+			for step := 1; step <= 6; step++ {
+				t := float64(step) / 6.0
+				u := 1 - t
+				px := u*u*x0 + 2*u*t*x1 + t*t*x2
+				py := u*u*y0 + 2*u*t*y1 + t*t*y2
+				cur = append(cur, [2]float64{tx(px), ty(py)})
+			}
+			cx, cy = x2, y2
+			lastCPX, lastCPY = x1, y1
+		case 'A', 'a':
+			rx, ok1 := readNum()
+			ry, ok2 := readNum()
+			xRot, ok3 := readNum()
+			largeArc, ok4 := readNum()
+			sweep, ok5 := readNum()
+			x2, ok6 := readNum()
+			y2, ok7 := readNum()
+			if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
+				i++
+				continue
+			}
+			if cmd == 'a' {
+				x2 += cx
+				y2 += cy
+			}
+			pts := flattenSVGArc(cx, cy, rx, ry, xRot, largeArc != 0, sweep != 0, x2, y2)
+			for _, pt := range pts {
+				cur = append(cur, [2]float64{tx(pt[0]), ty(pt[1])})
+			}
+			cx, cy = x2, y2
 		case 'Z', 'z':
 			cx, cy = sx, sy
 			flush()
 		default:
 			i++
 		}
+		prevCmd = cmd
 	}
 	flush()
 	return polys
+}
+
+func flattenSVGArc(x1, y1, rx, ry, phiDeg float64, largeArc, sweep bool, x2, y2 float64) [][2]float64 {
+	if (x1 == x2 && y1 == y2) || rx == 0 || ry == 0 {
+		return [][2]float64{{x2, y2}}
+	}
+	rx = math.Abs(rx)
+	ry = math.Abs(ry)
+	phi := phiDeg * math.Pi / 180.0
+	cosPhi, sinPhi := math.Cos(phi), math.Sin(phi)
+	dx2 := (x1 - x2) / 2.0
+	dy2 := (y1 - y2) / 2.0
+	x1p := cosPhi*dx2 + sinPhi*dy2
+	y1p := -sinPhi*dx2 + cosPhi*dy2
+	lam := (x1p*x1p)/(rx*rx) + (y1p*y1p)/(ry*ry)
+	if lam > 1 {
+		s := math.Sqrt(lam)
+		rx *= s
+		ry *= s
+	}
+	rx2, ry2 := rx*rx, ry*ry
+	x1p2, y1p2 := x1p*x1p, y1p*y1p
+	num := rx2*ry2 - rx2*y1p2 - ry2*x1p2
+	den := rx2*y1p2 + ry2*x1p2
+	coef := 0.0
+	if den > 0 && num > 0 {
+		coef = math.Sqrt(num / den)
+	}
+	if largeArc == sweep {
+		coef = -coef
+	}
+	cxp := coef * (rx * y1p / ry)
+	cyp := coef * (-ry * x1p / rx)
+	cxm := cosPhi*cxp - sinPhi*cyp + (x1+x2)/2.0
+	cym := sinPhi*cxp + cosPhi*cyp + (y1+y2)/2.0
+	ang := func(ux, uy, vx, vy float64) float64 {
+		dot := ux*vx + uy*vy
+		lenProd := math.Hypot(ux, uy) * math.Hypot(vx, vy)
+		if lenProd == 0 {
+			return 0
+		}
+		c := math.Max(-1, math.Min(1, dot/lenProd))
+		a := math.Acos(c)
+		if ux*vy-uy*vx < 0 {
+			a = -a
+		}
+		return a
+	}
+	ux, uy := (x1p-cxp)/rx, (y1p-cyp)/ry
+	vx, vy := (-x1p-cxp)/rx, (-y1p-cyp)/ry
+	theta1 := ang(1, 0, ux, uy)
+	dtheta := ang(ux, uy, vx, vy)
+	if !sweep && dtheta > 0 {
+		dtheta -= 2 * math.Pi
+	} else if sweep && dtheta < 0 {
+		dtheta += 2 * math.Pi
+	}
+	const steps = 12
+	out := make([][2]float64, 0, steps)
+	for s := 1; s <= steps; s++ {
+		t := theta1 + dtheta*float64(s)/float64(steps)
+		ct, st := math.Cos(t), math.Sin(t)
+		px := cosPhi*rx*ct - sinPhi*ry*st + cxm
+		py := sinPhi*rx*ct + cosPhi*ry*st + cym
+		out = append(out, [2]float64{px, py})
+	}
+	return out
 }

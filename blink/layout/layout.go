@@ -2027,7 +2027,7 @@ func (e *engine) layoutTable(b *Box, n *dom.Node, st *css.Style, contentX, conte
 }
 
 func (e *engine) replacedElem(n *dom.Node) (image.Image, bool) {
-	if n.Tag != "img" && n.Tag != "canvas" && n.Tag != "video" {
+	if n.Tag != "img" && n.Tag != "canvas" && n.Tag != "video" && !(n.Tag == "svg" && e.replaced[n] != nil) {
 		return nil, false
 	}
 	return e.replaced[n], true
@@ -2462,7 +2462,7 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 		*out = append(*out, atom{kind: atomBreak, st: st})
 		return
 	}
-	if n.Tag == "img" || n.Tag == "canvas" || n.Tag == "video" {
+	if n.Tag == "img" || n.Tag == "canvas" || n.Tag == "video" || (n.Tag == "svg" && e.replaced[n] != nil) {
 		if st.Display == "block" {
 			return
 		}

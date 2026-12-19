@@ -423,6 +423,77 @@ func (p *Page) RefreshStyles() {
 		}
 	}
 	p.boxDirty = true
+	p.syncInlineSVGs()
+}
+
+func svgHasDrawableShapes(n *dom.Node) bool {
+	if n == nil {
+		return false
+	}
+	for _, c := range n.Children {
+		if c.Type != dom.TypeElement {
+			continue
+		}
+		switch c.Tag {
+		case "path", "rect", "circle", "ellipse", "polygon", "text":
+			return true
+		case "defs", "symbol", "clippath", "mask", "title", "desc", "metadata", "style":
+			continue
+		default:
+			if svgHasDrawableShapes(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// syncInlineSVGs rasterizes visible inline <svg> elements into p.Replaced using
+// each element's computed CSS color for fill="currentColor", caching by markup+color.
+func (p *Page) syncInlineSVGs() {
+	if p == nil || p.Doc == nil || p.Replaced == nil {
+		return
+	}
+	if p.svgCache == nil {
+		p.svgCache = map[*dom.Node]string{}
+	}
+	var walk func(*dom.Node)
+	walk = func(n *dom.Node) {
+		if n == nil {
+			return
+		}
+		if n.Type == dom.TypeElement && n.Tag == "svg" {
+			st := p.Styles[n]
+			if st != nil && st.Display == "none" {
+				return
+			}
+			if !svgHasDrawableShapes(n) {
+				return
+			}
+			curColor := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
+			if st != nil {
+				curColor = st.Color
+			}
+			markup := n.OuterHTML()
+			key := fmt.Sprintf("%02x%02x%02x%02x:%s", curColor.R, curColor.G, curColor.B, curColor.A, markup)
+			if p.svgCache[n] != key {
+				if img, _, err := skia.DecodeSVGWithColor([]byte(markup), curColor); err == nil && img != nil {
+					p.Replaced[n] = img
+					p.svgCache[n] = key
+					p.boxDirty = true
+					p.frameDirty = true
+				}
+			}
+			return
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+		if n.ShadowRoot != nil {
+			walk(n.ShadowRoot)
+		}
+	}
+	walk(p.Doc)
 }
 
 func rebindBoxStyles(b *layout.Box, styles map[*dom.Node]*css.Style) {
