@@ -103,7 +103,9 @@ try {
             if ($Rest -and $Rest.Count -gt 0) {
                 go test -count=1 @Rest
             } else {
-                go test -count=1 ./...
+                # Skip Linux/Unix-only packages on Windows (no firewall prompts)
+                $pkgs = go list ./... | Where-Object { $_ -notmatch '/ui/x11$|/media/webrtc$|/ipc/host$' }
+                go test -count=1 $pkgs
             }
             if ($LASTEXITCODE -ne 0) { throw "go test failed" }
         }
@@ -115,7 +117,8 @@ try {
             $env:CGO_ENABLED = "0"
             go build ./...
             if ($LASTEXITCODE -ne 0) { throw "go build failed" }
-            go test -count=1 ./...
+            $pkgs = go list ./... | Where-Object { $_ -notmatch '/ui/x11$|/media/webrtc$|/ipc/host$' }
+            go test -count=1 $pkgs
             if ($LASTEXITCODE -ne 0) { throw "go test failed" }
             & "$Root\windows-app\build.ps1" -OutDir $OutDir
             & "$Root\$UIBin" --smoke-test --url examples/hello/index.html
