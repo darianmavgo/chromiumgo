@@ -64,6 +64,50 @@ func RenderXAML(state browser.StateSnapshot) string {
 	var b strings.Builder
 	b.WriteString(`<DockPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" LastChildFill="True" Background="#1E1E1E">`)
 	b.WriteString("\n")
+	// Dark Fluent styles so disabled buttons stay dark (instead of WPF's default white/gray)
+	// and buttons/omnibox get crisp Windows 11 rounded corners + hover states.
+	b.WriteString(`  <DockPanel.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Opacity" Value="0.86"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="bd" Property="Opacity" Value="0.72"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Background" Value="#2D2E32"/>
+                <Setter Property="Foreground" Value="#5F6368"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14" Padding="{TemplateBinding Padding}">
+              <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="#8AB4F8"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </DockPanel.Resources>
+`)
 
 	// 1. Tab strip (top)
 	b.WriteString(`  <Border DockPanel.Dock="Top" Background="#202124" BorderBrush="#33363A" BorderThickness="0,0,0,1" Padding="6,6,6,0">` + "\n")
@@ -119,12 +163,12 @@ func RenderXAML(state browser.StateSnapshot) string {
 	b.WriteString(`  <Border DockPanel.Dock="Top" Background="#292A2D" BorderBrush="#3C4043" BorderThickness="0,0,0,1" Padding="8,6">` + "\n")
 	b.WriteString(`    <DockPanel LastChildFill="True">` + "\n")
 	b.WriteString(`      <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,8,0">` + "\n")
-	fmt.Fprintf(&b, `        <Button x:Name="nav_back" Content="←" IsEnabled="%s" Width="30" Height="28" Margin="0,0,4,0" Background="#35373C" Foreground="#E8EAED" BorderThickness="0" Cursor="Hand" ToolTip="Back"/>`+"\n", backEnabled)
-	fmt.Fprintf(&b, `        <Button x:Name="nav_forward" Content="→" IsEnabled="%s" Width="30" Height="28" Margin="0,0,4,0" Background="#35373C" Foreground="#E8EAED" BorderThickness="0" Cursor="Hand" ToolTip="Forward"/>`+"\n", fwdEnabled)
-	fmt.Fprintf(&b, `        <Button x:Name="nav_reload" Content="%s" Width="30" Height="28" Background="#35373C" Foreground="#E8EAED" BorderThickness="0" Cursor="Hand" ToolTip="Reload"/>`+"\n", reloadLabel)
+	fmt.Fprintf(&b, `        <Button x:Name="nav_back" Content="←" IsEnabled="%s" Width="30" Height="28" Margin="0,0,4,0" Background="#35373C" Foreground="#E8EAED" BorderThickness="0" FontSize="13" Cursor="Hand" ToolTip="Back"/>`+"\n", backEnabled)
+	fmt.Fprintf(&b, `        <Button x:Name="nav_forward" Content="→" IsEnabled="%s" Width="30" Height="28" Margin="0,0,4,0" Background="#35373C" Foreground="#E8EAED" BorderThickness="0" FontSize="13" Cursor="Hand" ToolTip="Forward"/>`+"\n", fwdEnabled)
+	fmt.Fprintf(&b, `        <Button x:Name="nav_reload" Content="%s" Width="30" Height="28" Background="#35373C" Foreground="#E8EAED" BorderThickness="0" FontSize="13" Cursor="Hand" ToolTip="Reload"/>`+"\n", reloadLabel)
 	b.WriteString(`      </StackPanel>` + "\n")
-	b.WriteString(`      <Button x:Name="nav_go" DockPanel.Dock="Right" Content="Go" Width="42" Height="28" Margin="8,0,0,0" Background="#1A73E8" Foreground="#FFFFFF" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>` + "\n")
-	fmt.Fprintf(&b, `      <TextBox x:Name="omnibox" Text="%s" Height="28" VerticalContentAlignment="Center" Padding="10,0" Background="#202124" Foreground="#E8EAED" CaretBrush="#E8EAED" BorderBrush="#5F6368" BorderThickness="1" FontSize="13"/>`+"\n",
+	b.WriteString(`      <Button x:Name="nav_go" DockPanel.Dock="Right" Content="Go" Width="46" Height="28" Margin="8,0,0,0" Background="#1A73E8" Foreground="#FFFFFF" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>` + "\n")
+	fmt.Fprintf(&b, `      <TextBox x:Name="omnibox" Text="%s" Height="28" VerticalContentAlignment="Center" Padding="12,0" Background="#202124" Foreground="#E8EAED" CaretBrush="#E8EAED" BorderBrush="#4A4D52" BorderThickness="1" FontSize="13"/>`+"\n",
 		EscapeXAMLAttr(act.URL))
 	b.WriteString(`    </DockPanel>` + "\n")
 	b.WriteString(`  </Border>` + "\n")

@@ -57,6 +57,19 @@ try {
             & "$Root\$UIBin" --smoke-test --url examples/hello/index.html
             if ($LASTEXITCODE -ne 0) { throw "Win11 smoke test failed" }
         }
+        "shot" {
+            if (-not $Rest -or $Rest.Count -lt 2) {
+                throw "usage: tools\devloop.ps1 shot <url> <out.png> [wait-ms]"
+            }
+            & "$Root\windows-app\build.ps1" -OutDir $OutDir
+            $url = $Rest[0]
+            $outPng = $Rest[1]
+            $waitMs = if ($Rest.Count -ge 3) { $Rest[2] } else { "1500" }
+            $p = Start-Process -FilePath "$Root\$UIBin" -ArgumentList @("--url", $url, "--shot", $outPng, "--wait-ms", $waitMs) -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Win11 screenshot failed (exit $($p.ExitCode))" }
+            if (-not (Test-Path $outPng)) { throw "Win11 screenshot was not created at $outPng" }
+            Write-Host "Saved screenshot: $outPng"
+        }
         "probe" {
             if (-not $Rest -or $Rest.Count -lt 1) {
                 throw "usage: tools\devloop.ps1 probe <url> [uictl flags...]"

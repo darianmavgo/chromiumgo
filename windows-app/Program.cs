@@ -27,6 +27,8 @@ namespace ChromiumGo.Win11
         {
             string enginePath = null;
             string initialUrl = "";
+            string shotPath = null;
+            int waitMs = 1500;
             bool smokeTest = false;
 
             for (int i = 0; i < args.Length; i++)
@@ -35,6 +37,10 @@ namespace ChromiumGo.Win11
                     enginePath = args[++i];
                 else if (args[i] == "--url" && i + 1 < args.Length)
                     initialUrl = args[++i];
+                else if (args[i] == "--shot" && i + 1 < args.Length)
+                    shotPath = args[++i];
+                else if (args[i] == "--wait-ms" && i + 1 < args.Length)
+                    int.TryParse(args[++i], out waitMs);
                 else if (args[i] == "--smoke-test")
                     smokeTest = true;
                 else if (!args[i].StartsWith("-") && string.IsNullOrEmpty(initialUrl))
@@ -51,7 +57,7 @@ namespace ChromiumGo.Win11
             }
 
             var app = new Application();
-            var win = new BrowserWindow(enginePath, initialUrl, smokeTest);
+            var win = new BrowserWindow(enginePath, initialUrl, smokeTest, shotPath, waitMs);
             if (smokeTest)
                 return win.RunSmokeTest();
             app.Run(win);
@@ -424,6 +430,8 @@ namespace ChromiumGo.Win11
         private readonly string _enginePath;
         private readonly string _initialUrl;
         private readonly bool _smokeTest;
+        private readonly string _shotPath;
+        private readonly int _shotWaitMs;
         private HostIpcClient _client;
         private FrameworkElement _xamlRoot;
         private Image _viewportImage;
@@ -432,15 +440,18 @@ namespace ChromiumGo.Win11
         private byte[] _bgraBuf;
         private int _lastResizeW;
         private int _lastResizeH;
+        private bool _shotScheduled;
         private readonly ManualResetEventSlim _firstView = new ManualResetEventSlim(false);
         private readonly ManualResetEventSlim _firstFrame = new ManualResetEventSlim(false);
         private string _smokeXaml;
 
-        public BrowserWindow(string enginePath, string initialUrl, bool smokeTest)
+        public BrowserWindow(string enginePath, string initialUrl, bool smokeTest, string shotPath, int shotWaitMs)
         {
             _enginePath = enginePath;
             _initialUrl = initialUrl;
             _smokeTest = smokeTest;
+            _shotPath = shotPath;
+            _shotWaitMs = shotWaitMs > 0 ? shotWaitMs : 1500;
 
             Title = "ChromiumGo (Windows 11 Protobuf + XAML)";
             Width = 1200;
@@ -628,8 +639,46 @@ namespace ChromiumGo.Win11
                     _viewportImage.Source = _bitmap;
                 }
                 _bitmap.WritePixels(new Int32Rect(0, 0, fn.Width, fn.Height), _bgraBuf, fn.Width * 4, 0);
+                if (!string.IsNullOrEmpty(_shotPath) && !_shotScheduled)
+                {
+                    _shotScheduled = true;
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        Thread.Sleep(_shotWaitMs);
+                        Dispatcher.BeginInvoke(new Action(CaptureShotAndClose));
+                    });
+                }
             }
             catch { }
+        }
+
+        private void CaptureShotAndClose()
+        {
+            try
+            {
+                FrameworkElement target = _xamlRoot ?? (FrameworkElement)this;
+                target.UpdateLayout();
+                int w = Math.Max(1, (int)Math.Round(target.ActualWidth));
+                int h = Math.Max(1, (int)Math.Round(target.ActualHeight));
+                var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+                rtb.Render(target);
+                string dir = Path.GetDirectoryName(Path.GetFullPath(_shotPath));
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                using (var fs = File.Open(_shotPath, FileMode.Create, FileAccess.Write))
+                {
+                    enc.Save(fs);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("shot failed: " + ex);
+            }
+            finally
+            {
+                Close();
+            }
         }
 
         private void SendInputAsync(string id, string evName, string val = "")
