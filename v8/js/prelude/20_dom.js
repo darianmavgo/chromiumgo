@@ -1219,18 +1219,95 @@
     previousSibling() { for (let c = this.currentNode.previousSibling; c; c = c.previousSibling) if (this._ok(c) === 1) return (this.currentNode = c); return null; }
   }
   define(g, "TreeWalker", TreeWalker);
+  function nodeIndexInParent(n) {
+    if (!n || !n.parentNode) return -1;
+    const kids = n.parentNode.childNodes;
+    for (let i = 0; i < kids.length; i++) if (kids[i] === n) return i;
+    return -1;
+  }
   class Range {
     constructor() { this.startContainer = this.endContainer = this.commonAncestorContainer = g.document; this.startOffset = this.endOffset = 0; this.collapsed = true; }
-    setStart(n, o) { this.startContainer = n; this.startOffset = o; }
-    setEnd(n, o) { this.endContainer = n; this.endOffset = o; this.collapsed = false; }
-    setStartBefore(n) {} setStartAfter(n) {} setEndBefore(n) {} setEndAfter(n) {}
-    selectNode(n) { this.startContainer = this.endContainer = n; } selectNodeContents(n) { this.startContainer = this.endContainer = n; }
-    collapse() { this.collapsed = true; }
+    _sync() {
+      this.collapsed = (this.startContainer === this.endContainer && this.startOffset === this.endOffset);
+      this.commonAncestorContainer = this.startContainer === this.endContainer ? this.startContainer : (g.document || this.startContainer);
+    }
+    setStart(n, o) { this.startContainer = n; this.startOffset = Number(o) || 0; this._sync(); }
+    setEnd(n, o) { this.endContainer = n; this.endOffset = Number(o) || 0; this._sync(); }
+    setStartBefore(n) { const idx = nodeIndexInParent(n); if (idx >= 0) { this.startContainer = n.parentNode; this.startOffset = idx; this._sync(); } }
+    setStartAfter(n) { const idx = nodeIndexInParent(n); if (idx >= 0) { this.startContainer = n.parentNode; this.startOffset = idx + 1; this._sync(); } }
+    setEndBefore(n) { const idx = nodeIndexInParent(n); if (idx >= 0) { this.endContainer = n.parentNode; this.endOffset = idx; this._sync(); } }
+    setEndAfter(n) { const idx = nodeIndexInParent(n); if (idx >= 0) { this.endContainer = n.parentNode; this.endOffset = idx + 1; this._sync(); } }
+    selectNode(n) {
+      const idx = nodeIndexInParent(n);
+      if (idx >= 0) { this.startContainer = this.endContainer = n.parentNode; this.startOffset = idx; this.endOffset = idx + 1; }
+      else { this.startContainer = this.endContainer = n; this.startOffset = 0; this.endOffset = 0; }
+      this._sync();
+    }
+    selectNodeContents(n) {
+      this.startContainer = this.endContainer = n;
+      this.startOffset = 0;
+      this.endOffset = n && n.nodeType === 3 ? (n.data || "").length : (n && n.childNodes ? n.childNodes.length : 0);
+      this._sync();
+    }
+    collapse(toStart) {
+      if (toStart) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; }
+      else { this.startContainer = this.endContainer; this.startOffset = this.endOffset; }
+      this._sync();
+    }
     cloneRange() { return Object.assign(new Range(), this); }
     detach() {}
-    deleteContents() {}
-    extractContents() { return g.document.createDocumentFragment(); }
-    cloneContents() { return g.document.createDocumentFragment(); }
+    deleteContents() {
+      if (!this.startContainer || this.collapsed) return;
+      if (this.startContainer === this.endContainer) {
+        if (this.startContainer.nodeType === 3) {
+          const s = this.startContainer.data || "";
+          this.startContainer.data = s.slice(0, this.startOffset) + s.slice(this.endOffset);
+          this.endOffset = this.startOffset;
+          this._sync();
+          return;
+        }
+        const kids = Array.from(this.startContainer.childNodes);
+        const start = Math.max(0, this.startOffset);
+        const end = Math.min(kids.length, this.endOffset);
+        for (let i = start; i < end; i++) {
+          if (kids[i] && kids[i].parentNode === this.startContainer) {
+            this.startContainer.removeChild(kids[i]);
+          }
+        }
+        this.endOffset = this.startOffset;
+        this._sync();
+      }
+    }
+    extractContents() {
+      const frag = g.document.createDocumentFragment();
+      if (!this.startContainer || this.collapsed) return frag;
+      if (this.startContainer === this.endContainer && this.startContainer.nodeType !== 3) {
+        const kids = Array.from(this.startContainer.childNodes);
+        const start = Math.max(0, this.startOffset);
+        const end = Math.min(kids.length, this.endOffset);
+        for (let i = start; i < end; i++) {
+          if (kids[i] && kids[i].parentNode === this.startContainer) {
+            frag.appendChild(kids[i]);
+          }
+        }
+        this.endOffset = this.startOffset;
+        this._sync();
+      }
+      return frag;
+    }
+    cloneContents() {
+      const frag = g.document.createDocumentFragment();
+      if (!this.startContainer || this.collapsed) return frag;
+      if (this.startContainer === this.endContainer && this.startContainer.nodeType !== 3) {
+        const kids = Array.from(this.startContainer.childNodes);
+        const start = Math.max(0, this.startOffset);
+        const end = Math.min(kids.length, this.endOffset);
+        for (let i = start; i < end; i++) {
+          if (kids[i] && typeof kids[i].cloneNode === "function") frag.appendChild(kids[i].cloneNode(true));
+        }
+      }
+      return frag;
+    }
     insertNode(n) { this.startContainer.insertBefore ? this.startContainer.insertBefore(n, this.startContainer.childNodes[this.startOffset] || null) : null; }
     surroundContents() {}
     createContextualFragment(html) { return wrap(call("parseFragment", (this.startContainer.nodeType === 1 ? this.startContainer : g.document.body || g.document.documentElement)[ID], String(html))); }
