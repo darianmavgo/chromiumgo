@@ -446,11 +446,34 @@ namespace ChromiumGo.Win11
             Width = 1200;
             Height = 800;
             Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
+            TryLoadWindowIcon();
 
             AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnAnyButtonClick));
             PreviewKeyDown += OnPreviewKeyDown;
             Loaded += OnLoaded;
             Closed += OnClosed;
+        }
+
+        private void TryLoadWindowIcon()
+        {
+            try
+            {
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates = new[]
+                {
+                    Path.Combine(exeDir, "ChromiumGo.ico"),
+                    Path.Combine(exeDir, "..", "..", "assets", "logo.png")
+                };
+                foreach (string p in candidates)
+                {
+                    if (File.Exists(p))
+                    {
+                        Icon = BitmapFrame.Create(new Uri(Path.GetFullPath(p), UriKind.Absolute));
+                        return;
+                    }
+                }
+            }
+            catch { }
         }
 
         public int RunSmokeTest()

@@ -48,6 +48,15 @@ try {
         $dsc.Save()
     }
 
+    # 5. Notify Windows Explorer shell to refresh cached Start Menu / shortcut icons immediately.
+    try {
+        Add-Type -Namespace Win32 -Name ShellNotify -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("shell32.dll")]
+public static extern void SHChangeNotify(int eventId, int flags, System.IntPtr item1, System.IntPtr item2);
+"@
+        [Win32.ShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+    } catch {}
+
     Write-Host "Installed ChromiumGo to: $InstallDir"
     Write-Host "Start Menu shortcut:     $shortcutPath"
     Write-Host "You can now launch 'ChromiumGo' from Windows 11 Start Menu / Search."
