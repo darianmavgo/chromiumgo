@@ -117,6 +117,17 @@ func (s *Store) migrate() error {
 			status     TEXT NOT NULL DEFAULT 'complete',
 			created_at INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS secrets (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			origin     TEXT NOT NULL CHECK(length(origin) > 0 AND length(origin) <= 256),
+			username   TEXT NOT NULL CHECK(length(username) > 0 AND length(username) <= 256),
+			nonce      BLOB NOT NULL CHECK(length(nonce) = 12),
+			ciphertext BLOB NOT NULL CHECK(length(ciphertext) > 16),
+			key_salt   BLOB NOT NULL CHECK(length(key_salt) = 16),
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(origin, username)
+		);
 	`)
 	if err != nil {
 		return fmt.Errorf("store: migrate: %w", err)

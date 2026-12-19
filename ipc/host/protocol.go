@@ -49,6 +49,7 @@ const (
 	MethodBookmarkToggle  = "bookmark.toggle"
 	MethodAutofillSuggest = "autofill.suggest"
 	MethodAutofillApply   = "autofill.apply"
+	MethodSecretsFill     = "secrets.fill"
 	MethodPageCopyText    = "page.copy_text"
 	MethodToggleDark      = "prefs.toggle_dark"
 	MethodToggleReader    = "prefs.toggle_reader"
@@ -229,6 +230,17 @@ type CopyTextResult struct {
 
 type AutofillApplyParams struct {
 	Value string `json:"value"`
+}
+
+type SecretsFillParams struct {
+	Username string `json:"username,omitempty"`
+	Submit   bool   `json:"submit,omitempty"`
+}
+
+type SecretsFillResult struct {
+	OK       bool   `json:"ok"`
+	Username string `json:"username,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type SetUserAgentParams struct {

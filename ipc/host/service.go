@@ -787,6 +787,25 @@ func (s *Service) handlers() map[string]uilink.Handler {
 			}
 			return OKResult{OK: ok}, nil
 		},
+		MethodSecretsFill: func(ctx context.Context, c *uilink.Call) (any, error) {
+			var p SecretsFillParams
+			if err := c.Decode(&p); err != nil {
+				return nil, err
+			}
+			var res SecretsFillResult
+			if err := s.do(ctx, func() {
+				user, err := s.session.FillSavedCredential(p.Username, p.Submit)
+				if err != nil {
+					res.Error = err.Error()
+				} else {
+					res.OK = true
+					res.Username = user
+				}
+			}); err != nil {
+				return nil, err
+			}
+			return res, nil
+		},
 		MethodPageCopyText: func(ctx context.Context, _ *uilink.Call) (any, error) {
 			var txt string
 			if err := s.do(ctx, func() { txt = s.session.CopyText() }); err != nil {

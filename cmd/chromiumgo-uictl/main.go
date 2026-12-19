@@ -58,6 +58,8 @@ func main() {
 	userAgent := flag.String("user-agent", "", "set User-Agent preset or custom string (use \"default\" to reset)")
 	clickXY := flag.String("click", "", "click at CSS coordinates x,y (e.g. 350,275)")
 	doAutofill := flag.Bool("autofill", false, "query autofill suggestions for the focused field and apply the top match")
+	fillSecret := flag.Bool("fill-secret", false, "fill saved encrypted SQLite credential for the active tab's origin")
+	submitSecret := flag.Bool("submit-secret", false, "submit login form after --fill-secret")
 	pressEnter := flag.Bool("press-enter", false, "send an Enter keypress after click/autofill")
 	waitDur := flag.Duration("wait", 0, "extra duration to wait after page load before inspecting/screenshotting (e.g. 3s)")
 	afterWait := flag.Duration("after-wait", 0, "duration to wait after click/autofill/eval before console/network/shot (e.g. 4s)")
@@ -240,6 +242,18 @@ func main() {
 				fail(err)
 			}
 			fmt.Printf("autofill applied field=%q (matched %d suggestions)\n", top.Name, len(items))
+		}
+	}
+
+	if *fillSecret || *submitSecret {
+		var sr host.SecretsFillResult
+		if err := cli.Call(ctx, host.MethodSecretsFill, host.SecretsFillParams{Submit: *submitSecret}, &sr, nil); err != nil {
+			fail(err)
+		}
+		if sr.OK {
+			fmt.Printf("filled encrypted secret for username=%q (submit=%v)\n", sr.Username, *submitSecret)
+		} else {
+			fmt.Fprintf(os.Stderr, "secrets fill: %s\n", sr.Error)
 		}
 	}
 
