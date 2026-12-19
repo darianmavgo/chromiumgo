@@ -58,7 +58,9 @@ func main() {
 	userAgent := flag.String("user-agent", "", "set User-Agent preset or custom string (use \"default\" to reset)")
 	clickXY := flag.String("click", "", "click at CSS coordinates x,y (e.g. 350,275)")
 	doAutofill := flag.Bool("autofill", false, "query autofill suggestions for the focused field and apply the top match")
+	pressEnter := flag.Bool("press-enter", false, "send an Enter keypress after click/autofill")
 	waitDur := flag.Duration("wait", 0, "extra duration to wait after page load before inspecting/screenshotting (e.g. 3s)")
+	afterWait := flag.Duration("after-wait", 0, "duration to wait after click/autofill/eval before console/network/shot (e.g. 4s)")
 	showBodies := flag.Bool("bodies", false, "include request/response body previews with --network")
 	flag.Parse()
 
@@ -241,6 +243,13 @@ func main() {
 		}
 	}
 
+	if *pressEnter {
+		if err := cli.Call(ctx, host.MethodInputKey, host.KeyParams{Name: "Enter"}, nil, nil); err != nil {
+			fail(err)
+		}
+		fmt.Println("pressed Enter")
+	}
+
 	if *evalExpr != "" {
 		var er browser.DevToolsEvalResult
 		if err := cli.Call(ctx, host.MethodDevToolsEval, host.DevToolsEvalParams{TabID: *tabID, Expr: *evalExpr}, &er, nil); err != nil {
@@ -250,6 +259,18 @@ func main() {
 			fmt.Printf("< %s\n", er.Value)
 		} else {
 			fmt.Printf("ERR: %s\n", er.Error)
+		}
+	}
+
+	if *afterWait > 0 {
+		time.Sleep(*afterWait)
+		var st2 browser.StateSnapshot
+		if err := cli.Call(ctx, host.MethodStateGet, nil, &st2, nil); err == nil {
+			for _, t := range st2.Tabs {
+				if t.ID == st2.ActiveTabID {
+					fmt.Printf("after-wait tab #%d: %q (%s) [console_errs=%d net_errs=%d]\n", t.ID, t.Title, t.URL, t.ConsoleErrors, t.NetworkErrors)
+				}
+			}
 		}
 	}
 

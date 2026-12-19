@@ -103,8 +103,11 @@ try {
             if ($Rest -and $Rest.Count -gt 0) {
                 go test -count=1 @Rest
             } else {
-                # Skip Linux/Unix-only packages on Windows (no firewall prompts)
-                $pkgs = go list ./... | Where-Object { $_ -notmatch '/ui/x11$|/media/webrtc$|/ipc/host$' }
+                # Skip packages that open listening sockets (httptest/mDNS/AF_UNIX) on Windows
+                # so running tests never triggers Windows Defender Firewall prompts.
+                $pkgs = go list ./... | Where-Object {
+                    $_ -notmatch '/ui/x11$|/media/webrtc$|/ipc/host$|/content$|/browser$|/net/fetch$|/net/ws$|/blink/wpt$|/benchmarks$'
+                }
                 go test -count=1 $pkgs
             }
             if ($LASTEXITCODE -ne 0) { throw "go test failed" }
@@ -117,7 +120,9 @@ try {
             $env:CGO_ENABLED = "0"
             go build ./...
             if ($LASTEXITCODE -ne 0) { throw "go build failed" }
-            $pkgs = go list ./... | Where-Object { $_ -notmatch '/ui/x11$|/media/webrtc$|/ipc/host$' }
+            $pkgs = go list ./... | Where-Object {
+                $_ -notmatch '/ui/x11$|/media/webrtc$|/ipc/host$|/content$|/browser$|/net/fetch$|/net/ws$|/blink/wpt$|/benchmarks$'
+            }
             go test -count=1 $pkgs
             if ($LASTEXITCODE -ne 0) { throw "go test failed" }
             & "$Root\windows-app\build.ps1" -OutDir $OutDir
