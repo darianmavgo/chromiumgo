@@ -799,11 +799,22 @@ func flattenSVGPath(d string, tx, ty func(float64) float64) [][][2]float64 {
 			cx, cy = x2, y2
 			lastCPX, lastCPY = x1, y1
 		case 'A', 'a':
+			readFlag := func() (float64, bool) {
+				for i < n && (d[i] == ' ' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r' || d[i] == ',') {
+					i++
+				}
+				if i < n && (d[i] == '0' || d[i] == '1') {
+					v := float64(d[i] - '0')
+					i++
+					return v, true
+				}
+				return 0, false
+			}
 			rx, ok1 := readNum()
 			ry, ok2 := readNum()
 			xRot, ok3 := readNum()
-			largeArc, ok4 := readNum()
-			sweep, ok5 := readNum()
+			largeArc, ok4 := readFlag()
+			sweep, ok5 := readFlag()
 			x2, ok6 := readNum()
 			y2, ok7 := readNum()
 			if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {

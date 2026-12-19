@@ -178,12 +178,22 @@
     for (const e of els) {
       if (!e.isConnected) continue;
       if (e.localName.includes("-")) {
-        g.__upgrade(e);
-        if (typeof e.connectedCallback === "function") g.__guard(e.connectedCallback, e, []);
+        const didUpgrade = g.__upgrade(e);
+        if (!didUpgrade && typeof e.connectedCallback === "function") g.__guard(e.connectedCallback, e, []);
       }
       const t = e.localName;
       if (t === "script" && !started.has(e)) { started.add(e); __host("script", e[ID]); }
       else if (t === "link" || t === "img" || t === "iframe" || t === "style") __host("resource", e[ID]);
+    }
+  }
+  function disconnected(node) {
+    if (!node || node.nodeType !== 1 || !g.customElements || !g.__hasCustom()) return;
+    const els = [node];
+    for (const e of node.querySelectorAll("*")) els.push(e);
+    for (const e of els) {
+      if (e.localName.includes("-") && typeof e.disconnectedCallback === "function") {
+        g.__guard(e.disconnectedCallback, e, []);
+      }
     }
   }
   define(g, "__markStarted", (id) => started.add(wrap(id)));
@@ -239,13 +249,16 @@
     insertBefore(c, ref) {
       need(c, "insertBefore");
       const frag = c.nodeType === 11;
-      const added = observers.length ? (frag ? Array.from(c.childNodes) : [c]) : null;
+      const fragKids = frag ? Array.from(c.childNodes) : null;
+      const added = observers.length ? (frag ? fragKids : [c]) : null;
+      const wasConnected = !frag && c.nodeType === 1 && c.isConnected;
       const oldParent = !frag && observers.length ? c.parentNode : null;
       if (oldParent) record("childList", oldParent, { removedNodes: [c] });
       call("insert", this[ID], c[ID], idOf(ref));
+      if (wasConnected) disconnected(c);
       if (added) record("childList", this, { addedNodes: added, nextSibling: ref || null });
       if (this.isConnected) {
-        if (frag) for (const n of added || []) connected(n); else connected(c);
+        if (frag) for (const n of fragKids) connected(n); else connected(c);
         if (this.localName === "script" && !started.has(this)) connected(this);
       }
       return c;
@@ -253,14 +266,18 @@
     removeChild(c) {
       need(c, "removeChild");
       if (D("parent", c[ID]) !== this[ID]) throw new DOMException("The node to be removed is not a child of this node.", "NotFoundError");
+      const wasConnected = c.nodeType === 1 && c.isConnected;
       const next = observers.length ? c.nextSibling : null, prev = observers.length ? c.previousSibling : null;
       D("remove", c[ID]);
+      if (wasConnected) disconnected(c);
       record("childList", this, { removedNodes: [c], nextSibling: next, previousSibling: prev });
       return c;
     }
     replaceChild(n, old) {
       need(n, "replaceChild"); need(old, "replaceChild");
+      const oldWasConnected = old.nodeType === 1 && old.isConnected;
       call("replace", this[ID], n[ID], old[ID]);
+      if (oldWasConnected) disconnected(old);
       record("childList", this, { addedNodes: [n], removedNodes: [old] });
       if (this.isConnected) connected(n);
       return old;
@@ -1141,10 +1158,11 @@
   define(g, "__hasCustom", () => registry.size > 0);
   const upgrade = (el) => {
     const C = registry.get(el.localName);
-    if (!C || Object.getPrototypeOf(el) === C.prototype) return;
+    if (!C || Object.getPrototypeOf(el) === C.prototype) return false;
     Object.setPrototypeOf(el, C.prototype);
     try { upgrading = el; Reflect.construct(C, []); } catch (e) { g.__reportError(e); } finally { upgrading = null; }
     if (el.isConnected && typeof el.connectedCallback === "function") g.__guard(el.connectedCallback, el, []);
+    return true;
   };
   let upgrading = null;
   define(g, "customElements", {
@@ -1168,7 +1186,7 @@
   // `new MyElement()` for a defined custom element makes the element itself.
   const HTMLElementBase = HTMLElement;
   define(g, "__upgradingElement", () => upgrading);
-  define(g, "__upgrade", (el) => { if (registry.size && registry.has(el.localName)) upgrade(el); });
+  define(g, "__upgrade", (el) => (registry.size && registry.has(el.localName)) ? upgrade(el) : false);
 
   function protoFor(type, tag, ns) {
     switch (type) {
