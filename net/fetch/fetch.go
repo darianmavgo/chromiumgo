@@ -27,10 +27,11 @@ const DefaultUserAgent = "chromiumgo/0.1 (pure Go)"
 
 // Request describes an HTTP(S) or file request (GET, POST, PUT, DELETE, etc.).
 type Request struct {
-	Method string
-	URL    string
-	Header http.Header
-	Body   []byte
+	Method          string
+	URL             string
+	Header          http.Header
+	Body            []byte
+	OmitCredentials bool
 }
 
 // Response is a fetched resource.
@@ -173,7 +174,7 @@ func (f *Fetcher) Do(ctx context.Context, r Request) (*Response, error) {
 	if method == "" {
 		method = http.MethodGet
 	}
-	if method == http.MethodGet && len(r.Header) == 0 && len(r.Body) == 0 {
+	if !r.OmitCredentials && method == http.MethodGet && len(r.Header) == 0 && len(r.Body) == 0 {
 		return f.Get(ctx, r.URL)
 	}
 	u, err := url.Parse(r.URL)
@@ -214,7 +215,13 @@ func (f *Fetcher) Do(ctx context.Context, r Request) (*Response, error) {
 	}
 	applyFetchMetadata(req, false)
 
-	resp, err := f.client().Do(req)
+	cli := f.client()
+	if r.OmitCredentials && cli.Jar != nil {
+		cp := *cli
+		cp.Jar = nil
+		cli = &cp
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -50,7 +50,7 @@ func (s Selector) Spec() [3]int {
 		for _, p := range c.Pseudos {
 			switch p.Name {
 			case "where":
-			case "not", "is":
+			case "not", "is", "has":
 				var most [3]int
 				for _, a := range p.Args {
 					if sp := a.Spec(); lessSpec(most, sp) {
@@ -173,6 +173,33 @@ func (p *selParser) list(nested bool) ([]Selector, error) {
 		if err != nil {
 			return nil, err
 		}
+		out = append(out, sel)
+		if p.peek() != ',' {
+			return out, nil
+		}
+		p.i++
+	}
+}
+
+func (p *selParser) relativeList() ([]Selector, error) {
+	var out []Selector
+	for {
+		p.space()
+		var lead byte = ' '
+		if ch := p.peek(); ch == '>' || ch == '+' || ch == '~' {
+			lead = ch
+			p.i++
+			p.space()
+		}
+		sel, err := p.complex(true)
+		if err != nil {
+			return nil, err
+		}
+		// Prepend :scope + lead combinator so MatchScope(sel, candidate, anchor)
+		// evaluates the relative selector anchored at the :has() subject element.
+		scopePart := Compound{Pseudos: []Pseudo{{Name: "scope"}}}
+		sel.Parts = append([]Compound{scopePart}, sel.Parts...)
+		sel.Combs = append([]byte{lead}, sel.Combs...)
 		out = append(out, sel)
 		if p.peek() != ',' {
 			return out, nil
@@ -411,6 +438,16 @@ func (p *selParser) pseudo() (Pseudo, error) {
 			return ps, errSel
 		}
 		args, err := p.list(true)
+		p.depth--
+		if err != nil || p.peek() != ')' {
+			return ps, errSel
+		}
+		ps.Args = args
+	case "has":
+		if p.depth++; p.depth > 32 {
+			return ps, errSel
+		}
+		args, err := p.relativeList()
 		p.depth--
 		if err != nil || p.peek() != ')' {
 			return ps, errSel

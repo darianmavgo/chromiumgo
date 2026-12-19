@@ -191,7 +191,7 @@ func selectorIsPositional(sel Selector) bool {
 			case "first-child", "last-child", "only-child",
 				"first-of-type", "last-of-type", "only-of-type",
 				"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
-				"empty":
+				"empty", "has":
 				return true
 			case "not", "is", "where":
 				for _, a := range p.Args {

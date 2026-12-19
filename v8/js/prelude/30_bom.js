@@ -748,7 +748,7 @@
           bodyArg = String(req._body);
         }
       }
-      const res = host("fetch", id, req.method, req.url, JSON.stringify(hdrs), bodyArg, isBinary);
+      const res = host("fetch", id, req.method, req.url, JSON.stringify(hdrs), bodyArg, isBinary, req.credentials || "same-origin");
       if (res === false) {
         fetches.delete(id);
         reject(new TypeError("fetch unavailable"));

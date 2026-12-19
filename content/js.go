@@ -435,7 +435,7 @@ func svgHasDrawableShapes(n *dom.Node) bool {
 			continue
 		}
 		switch c.Tag {
-		case "path", "rect", "circle", "ellipse", "polygon", "text":
+		case "path", "rect", "circle", "ellipse", "polygon", "text", "use":
 			return true
 		case "defs", "symbol", "clippath", "mask", "title", "desc", "metadata", "style":
 			continue
@@ -448,6 +448,95 @@ func svgHasDrawableShapes(n *dom.Node) bool {
 	return false
 }
 
+func serializeSVGWithUses(n *dom.Node, defs map[string]*dom.Node) string {
+	var b strings.Builder
+	var write func(*dom.Node, int)
+	write = func(cur *dom.Node, depth int) {
+		if cur == nil || depth > 8 {
+			return
+		}
+		switch cur.Type {
+		case dom.TypeText:
+			b.WriteString(cur.Text)
+			return
+		case dom.TypeElement:
+			if cur.Tag == "use" {
+				href := cur.Get("href")
+				if href == "" {
+					href = cur.Get("xlink:href")
+				}
+				if strings.HasPrefix(href, "#") {
+					if target := defs[href[1:]]; target != nil {
+						if target.Tag == "symbol" {
+							for _, ch := range target.Children {
+								write(ch, depth+1)
+							}
+						} else {
+							write(target, depth+1)
+						}
+					}
+				}
+				return
+			}
+			b.WriteByte('<')
+			b.WriteString(cur.Tag)
+			// If this is the root <svg> without a viewBox and contains a <use> pointing
+			// to a <symbol viewBox="...">, inherit that viewBox.
+			if cur == n && cur.Get("viewbox") == "" && cur.Get("viewBox") == "" {
+				var findUseVB func(*dom.Node) string
+				findUseVB = func(x *dom.Node) string {
+					for _, ch := range x.Children {
+						if ch.Type != dom.TypeElement {
+							continue
+						}
+						if ch.Tag == "use" {
+							h := ch.Get("href")
+							if h == "" {
+								h = ch.Get("xlink:href")
+							}
+							if strings.HasPrefix(h, "#") {
+								if t := defs[h[1:]]; t != nil {
+									if vb := t.Get("viewbox"); vb != "" {
+										return vb
+									}
+									if vb := t.Get("viewBox"); vb != "" {
+										return vb
+									}
+								}
+							}
+						}
+						if vb := findUseVB(ch); vb != "" {
+							return vb
+						}
+					}
+					return ""
+				}
+				if vb := findUseVB(cur); vb != "" {
+					b.WriteString(` viewBox="`)
+					b.WriteString(vb)
+					b.WriteByte('"')
+				}
+			}
+			for k, v := range cur.Attr {
+				b.WriteByte(' ')
+				b.WriteString(k)
+				b.WriteString(`="`)
+				b.WriteString(strings.ReplaceAll(v, `"`, "&quot;"))
+				b.WriteByte('"')
+			}
+			b.WriteByte('>')
+			for _, ch := range cur.Children {
+				write(ch, depth+1)
+			}
+			b.WriteString("</")
+			b.WriteString(cur.Tag)
+			b.WriteByte('>')
+		}
+	}
+	write(n, 0)
+	return b.String()
+}
+
 // syncInlineSVGs rasterizes visible inline <svg> elements into p.Replaced using
 // each element's computed CSS color for fill="currentColor", caching by markup+color.
 func (p *Page) syncInlineSVGs() {
@@ -457,6 +546,33 @@ func (p *Page) syncInlineSVGs() {
 	if p.svgCache == nil {
 		p.svgCache = map[*dom.Node]string{}
 	}
+	// Index SVG symbol/def targets by id so <use href="#id"> resolves cleanly.
+	var defs map[string]*dom.Node
+	var collectDefs func(*dom.Node)
+	collectDefs = func(n *dom.Node) {
+		if n == nil {
+			return
+		}
+		if n.Type == dom.TypeElement {
+			if id := n.Get("id"); id != "" {
+				switch n.Tag {
+				case "symbol", "g", "path", "rect", "circle", "ellipse", "polygon", "svg":
+					if defs == nil {
+						defs = map[string]*dom.Node{}
+					}
+					defs[id] = n
+				}
+			}
+		}
+		for _, c := range n.Children {
+			collectDefs(c)
+		}
+		if n.ShadowRoot != nil {
+			collectDefs(n.ShadowRoot)
+		}
+	}
+	collectDefs(p.Doc)
+
 	var walk func(*dom.Node)
 	walk = func(n *dom.Node) {
 		if n == nil {
@@ -474,7 +590,7 @@ func (p *Page) syncInlineSVGs() {
 			if st != nil {
 				curColor = st.Color
 			}
-			markup := n.OuterHTML()
+			markup := serializeSVGWithUses(n, defs)
 			key := fmt.Sprintf("%02x%02x%02x%02x:%s", curColor.R, curColor.G, curColor.B, curColor.A, markup)
 			if p.svgCache[n] != key {
 				if img, _, err := skia.DecodeSVGWithColor([]byte(markup), curColor); err == nil && img != nil {
@@ -964,12 +1080,14 @@ func (p *Page) hostCall(a []any) (any, error) {
 					p.sheets = append(p.sheets, n.TextContent())
 					p.sheetsDirty = true
 					p.stylesDirty = true
+					p.frameDirty = true
 				case "link":
 					if hasWord(n.Get("rel"), "stylesheet") && n.Get("href") != "" && p.fetcher != nil {
 						if b, err := readRef(p.ctxOrBG(), p.Base, n.Get("href"), p.fetcher); err == nil {
 							p.sheets = append(p.sheets, string(b))
 							p.sheetsDirty = true
 							p.stylesDirty = true
+							p.frameDirty = true
 						}
 					}
 				case "img":
@@ -978,6 +1096,7 @@ func (p *Page) hostCall(a []any) (any, error) {
 							if img, _, err := skia.Decode(b); err == nil {
 								p.Replaced[n] = img
 								p.boxDirty = true
+								p.frameDirty = true
 							}
 						}
 					}
@@ -1057,6 +1176,14 @@ func (p *Page) hostCall(a []any) (any, error) {
 				reqHeader.Set("Origin", p.Base.Scheme+"://"+p.Base.Host)
 			}
 		}
+		creds := "same-origin"
+		if len(a) > 7 && a[7] != nil {
+			creds = strings.ToLower(strings.TrimSpace(fmt.Sprint(a[7])))
+		}
+		omitCreds := creds == "omit"
+		if creds == "same-origin" && p.Base != nil && (p.Base.Scheme != u.Scheme || !strings.EqualFold(p.Base.Host, u.Host)) {
+			omitCreds = true
+		}
 		ctx := p.ctxOrBG()
 		resolvedURL := u.String()
 		reqPreview := previewText(string(bodyBytes), 16384)
@@ -1068,10 +1195,11 @@ func (p *Page) hostCall(a []any) (any, error) {
 		rt.Begin()
 		go func() {
 			res, err := p.fetcher.Do(ctx, fetch.Request{
-				Method: method,
-				URL:    resolvedURL,
-				Header: reqHeader,
-				Body:   bodyBytes,
+				Method:          method,
+				URL:             resolvedURL,
+				Header:          reqHeader,
+				Body:            bodyBytes,
+				OmitCredentials: omitCreds,
 			})
 			dur := time.Since(start)
 			rt.Post(func() {

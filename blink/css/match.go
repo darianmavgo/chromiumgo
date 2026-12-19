@@ -174,6 +174,8 @@ func matchPseudo(p Pseudo, n, scope *dom.Node) bool {
 		return !MatchAnyScope(p.Args, n, scope)
 	case "is", "where":
 		return MatchAnyScope(p.Args, n, scope)
+	case "has":
+		return matchHas(p.Args, n)
 	case "root":
 		return n.Parent != nil && n.Parent.Type == dom.TypeDocument
 	case "scope":
@@ -202,6 +204,18 @@ func matchPseudo(p Pseudo, n, scope *dom.Node) bool {
 		return isControl(n.Tag) && n.HasAttr("disabled")
 	case "enabled":
 		return isControl(n.Tag) && !n.HasAttr("disabled")
+	case "placeholder-shown":
+		if n.Tag == "input" {
+			return n.Get("placeholder") != "" && n.Get("value") == ""
+		}
+		if n.Tag == "textarea" {
+			return n.Get("placeholder") != "" && n.TextContent() == ""
+		}
+		return false
+	case "required":
+		return (n.Tag == "input" || n.Tag == "select" || n.Tag == "textarea") && n.HasAttr("required")
+	case "optional":
+		return (n.Tag == "input" || n.Tag == "select" || n.Tag == "textarea") && !n.HasAttr("required")
 	}
 	// :hover, :active, :focus, :visited, and :target parse but never match.
 	return false
@@ -239,4 +253,80 @@ func nth(n *dom.Node, a, b int, sameType, fromEnd bool) bool {
 		return pos == b
 	}
 	return (pos-b)%a == 0 && (pos-b)/a >= 0
+}
+
+func matchHas(args []Selector, anchor *dom.Node) bool {
+	if anchor == nil {
+		return false
+	}
+	var walkSubtree func(*dom.Node, Selector) bool
+	walkSubtree = func(cur *dom.Node, sel Selector) bool {
+		for _, c := range cur.Children {
+			if c.Type != dom.TypeElement {
+				continue
+			}
+			if MatchScope(sel, c, anchor) {
+				return true
+			}
+			if walkSubtree(c, sel) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, sel := range args {
+		if len(sel.Combs) == 0 {
+			continue
+		}
+		switch sel.Combs[0] {
+		case '+':
+			if anchor.Parent == nil {
+				continue
+			}
+			foundSelf := false
+			for _, sib := range anchor.Parent.Children {
+				if sib == anchor {
+					foundSelf = true
+					continue
+				}
+				if foundSelf && sib.Type == dom.TypeElement {
+					if MatchScope(sel, sib, anchor) || (len(sel.Parts) > 2 && walkSubtree(sib, sel)) {
+						return true
+					}
+					break
+				}
+			}
+		case '~':
+			if anchor.Parent == nil {
+				continue
+			}
+			foundSelf := false
+			for _, sib := range anchor.Parent.Children {
+				if sib == anchor {
+					foundSelf = true
+					continue
+				}
+				if foundSelf && sib.Type == dom.TypeElement {
+					if MatchScope(sel, sib, anchor) || (len(sel.Parts) > 2 && walkSubtree(sib, sel)) {
+						return true
+					}
+				}
+			}
+		case '>':
+			if len(sel.Parts) == 2 {
+				for _, c := range anchor.Children {
+					if c.Type == dom.TypeElement && MatchScope(sel, c, anchor) {
+						return true
+					}
+				}
+			} else if walkSubtree(anchor, sel) {
+				return true
+			}
+		default:
+			if walkSubtree(anchor, sel) {
+				return true
+			}
+		}
+	}
+	return false
 }
