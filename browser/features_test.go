@@ -23,7 +23,10 @@ func TestFindBookmarksAutofillReaderDarkAndAdBlock(t *testing.T) {
 				<h1>Browser Ergonomics</h1>
 				<p>ChromiumGo makes browsing fast and enjoyable with coregex search.</p>
 				<p>Another paragraph mentioning ChromiumGo again.</p>
-				<form><input id="em" name="email" type="email" value=""></form>
+				<form>
+					<input id="em" name="email" type="email" value="">
+					<input id="identifierId" name="identifier" type="text" autocomplete="username webauthn" aria-label="Email or phone" value="">
+				</form>
 			</article>
 		</body></html>`))
 	}))
@@ -123,5 +126,19 @@ func TestFindBookmarksAutofillReaderDarkAndAdBlock(t *testing.T) {
 	}
 	if _, ok, _ := st.Get(ctx, "user_agent"); ok {
 		t.Fatal("expected stored user_agent deleted after reset to default")
+	}
+
+	// 8. Multi-token autocomplete="username webauthn" + name="identifier" matches saved "email"
+	tab = s.ActiveTab()
+	tab.Focused = tab.Page.Doc.ByID("identifierId")
+	sugg := s.AutofillSuggestions()
+	found := false
+	for _, e := range sugg {
+		if e.Value == "darian@example.com" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected email autofill suggestion for identifier/username webauthn input, got %+v", sugg)
 	}
 }

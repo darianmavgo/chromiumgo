@@ -180,16 +180,29 @@ func (s *Session) AutofillSuggestions() []store.AutofillEntry {
 		return nil
 	}
 	prefix := n.Get("value")
-	// Try autocomplete, name, id, and type as candidate lookup keys.
-	keys := []string{
-		n.Get("autocomplete"),
-		n.Get("name"),
-		n.Get("id"),
+	// Try autocomplete tokens, name, id, aria-label/placeholder hints, and semantic aliases.
+	var keys []string
+	for _, tok := range strings.Fields(strings.ToLower(n.Get("autocomplete"))) {
+		if tok != "" && tok != "off" && tok != "on" && tok != "webauthn" {
+			keys = append(keys, tok)
+		}
 	}
+	keys = append(keys, n.Get("name"), n.Get("id"))
 	if inType == "email" {
-		keys = append(keys, "email")
+		keys = append(keys, "email", "username")
 	} else if inType == "tel" {
-		keys = append(keys, "tel")
+		keys = append(keys, "tel", "phone")
+	}
+	// Add semantic aliases (e.g. Google Sign-In uses name="identifier" autocomplete="username webauthn").
+	combined := strings.ToLower(strings.Join(keys, " ") + " " + n.Get("aria-label") + " " + n.Get("placeholder"))
+	if strings.Contains(combined, "email") || strings.Contains(combined, "username") || strings.Contains(combined, "identifier") || strings.Contains(combined, "login") {
+		keys = append(keys, "email", "username")
+	}
+	if strings.Contains(combined, "phone") || strings.Contains(combined, "tel") {
+		keys = append(keys, "tel", "phone")
+	}
+	if strings.Contains(combined, "name") && !strings.Contains(combined, "username") {
+		keys = append(keys, "name", "full_name")
 	}
 	seen := map[string]bool{}
 	var out []store.AutofillEntry
