@@ -26,7 +26,6 @@ try {
         /reference:"$wpfDir\PresentationCore.dll" `
         /reference:"$wpfDir\WindowsBase.dll" `
         /reference:System.Xaml.dll `
-        /reference:System.Web.Extensions.dll `
         windows-app\Program.cs
     if ($LASTEXITCODE -ne 0) { throw "csc build ChromiumGoUI.exe failed" }
 

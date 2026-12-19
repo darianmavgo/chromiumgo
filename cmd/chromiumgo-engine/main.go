@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/darianmavgo/chromiumgo/ipc/host"
+	"github.com/darianmavgo/chromiumgo/ipc/hostipc"
 	"github.com/darianmavgo/chromiumgo/ipc/uilink"
 	"github.com/darianmavgo/chromiumgo/net/fetch"
 	"github.com/darianmavgo/chromiumgo/profiles"
@@ -28,7 +29,8 @@ import (
 
 func main() {
 	uiFD := flag.Int("ui-fd", -1, "inherited AF_UNIX socketpair file descriptor (or $CHROMIUMGO_UI_FD)")
-	uiStdio := flag.Bool("ui-stdio", false, "use stdin/stdout pipes as the UILink transport (Windows / cross-platform)")
+	uiStdio := flag.Bool("ui-stdio", false, "use stdin/stdout pipes with JSON UILink transport")
+	hostipcStdio := flag.Bool("hostipc-stdio", false, "use stdin/stdout pipes with GoDeep binary protobuf hostipc transport")
 	profDir := flag.String("profile", "", "profile directory (default $CHROMIUMGO_PROFILE or ~/.chromiumgo)")
 	initURL := flag.String("url", "", "initial URL to open in tab 1 (defaults to chromiumgo://newtab)")
 	width := flag.Int("width", 1200, "initial viewport width in CSS pixels")
@@ -40,7 +42,7 @@ func main() {
 
 	var rw io.ReadWriteCloser
 	var err error
-	if *uiStdio {
+	if *hostipcStdio || *uiStdio {
 		rw = uilink.OpenStdio()
 	} else if *uiFD >= 0 {
 		rw, err = uilink.OpenFD(*uiFD)
@@ -51,7 +53,7 @@ func main() {
 		fail(err)
 	}
 	if rw == nil {
-		fail(fmt.Errorf("no UI link provided: pass --ui-stdio, --ui-fd N, or set %s=N", uilink.EnvFD))
+		fail(fmt.Errorf("no UI link provided: pass --hostipc-stdio, --ui-stdio, --ui-fd N, or set %s=N", uilink.EnvFD))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -76,6 +78,25 @@ func main() {
 		sockPath = filepath.Join(dir, "devtools.sock")
 	} else if sockPath == "none" {
 		sockPath = ""
+	}
+
+	if *hostipcStdio {
+		pbSvc, err := hostipc.NewService(ctx, hostipc.Options{
+			Fetcher:    prof.Fetcher,
+			Store:      prof.Store,
+			InitialURL: *initURL,
+			Width:      *width,
+			Height:     *height,
+			Scale:      *scale,
+		})
+		if err != nil {
+			_ = rw.Close()
+			fail(err)
+		}
+		if err := pbSvc.Serve(ctx, rw); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+			fail(err)
+		}
+		return
 	}
 
 	svc, err := host.NewService(ctx, host.Options{

@@ -1,0 +1,109 @@
+// hostipc is the binary protobuf wire schema between chromiumgo-engine and
+// native UI hosts (windows-app, mac-app), modeled directly on
+// github.com/darianmavgo/godeep/pkg/hostipc/hostipc.proto.
+//
+// Wire framing (9-byte header, multiplexed streams):
+//   [uint32be Length][uint32be StreamID][uint8 Kind][Payload]
+//   Kind: 1=Request, 2=Response, 3=Data, 4=Resize, 5=Cancel, 6=Close
+syntax = "proto3";
+
+package chromiumgo.hostipc;
+
+option go_package = "github.com/darianmavgo/chromiumgo/ipc/hostipc";
+option csharp_namespace = "ChromiumGo.Win11.Pb";
+option swift_prefix = "";
+
+// FrameRequest payload (client -> server).
+message RequestHeader {
+  string method = 1;
+  bytes params = 2;
+}
+
+// FrameResponse payload (server -> client).
+message ResponseHeader {
+  bool ok = 1;
+  bytes result = 2;
+  string error = 3;
+}
+
+message OKResult {
+  bool ok = 1;
+}
+
+message Subscribed {
+  bool subscribed = 1;
+}
+
+message PingResult {
+  string engine = 1;
+  string version = 2;
+  string goos = 3;
+  string goarch = 4;
+}
+
+// ui.view streams the browser UI in native markup (xaml or swiftui):
+// an initial full UIViewFrame followed by updates as browser state changes.
+message UIViewParams {
+  string view = 1;
+  string format = 2;      // "xaml" or "swiftui"
+  int32 interval_ms = 3;
+}
+
+message UIPatch {
+  string op = 1;
+  string id = 2;
+  string prop = 3;
+  string value = 4;
+  string markup = 5;
+}
+
+message UIViewFrame {
+  uint64 version = 1;
+  bool full = 2;
+  string markup = 3;
+  repeated UIPatch patches = 4;
+  string error = 5;
+}
+
+// ui.input routes an interaction from a Go-emitted native control (by x:Name / id).
+message UIInputParams {
+  string view = 1;
+  string id = 2;
+  string event = 3;
+  string value = 4;
+}
+
+message UIInputResult {
+  string note = 1;
+}
+
+// frame.subscribe streams double-buffered RGBA viewport file notices (UILink Rule 6).
+message FrameNotice {
+  string path = 1;
+  int32 width = 2;
+  int32 height = 3;
+  int32 stride = 4;
+  uint64 seq = 5;
+}
+
+message ViewportResizeParams {
+  int32 width = 1;
+  int32 height = 2;
+  double scale = 3;
+}
+
+message InputClickParams {
+  double x = 1;
+  double y = 2;
+  int32 button = 3;
+}
+
+message InputHoverParams {
+  double x = 1;
+  double y = 2;
+}
+
+message InputScrollParams {
+  double dx = 1;
+  double dy = 2;
+}
