@@ -179,6 +179,15 @@ func (e *engine) layoutBlock(n *dom.Node, x, y, cbW, cbH float64) *Box {
 	repl, isRepl := e.replacedElem(n)
 	if isRepl {
 		contentW, specH = replacedSize(n, repl, contentW, specH, widthSet, heightSet)
+		// Per SVG / CSS Sizing spec, an <svg> with only a viewBox (no width/height
+		// attributes or CSS lengths) has an aspect ratio but no fixed intrinsic size,
+		// so it fits its containing block instead of expanding to raw viewBox units (e.g. 960x960).
+		if n.Tag == "svg" && !widthSet && !heightSet && n.Get("width") == "" && n.Get("height") == "" && cbW > 0 && contentW > cbW {
+			if contentW > 0 {
+				specH = specH * cbW / contentW
+			}
+			contentW = cbW
+		}
 		widthSet, heightSet = true, true
 	}
 
@@ -1408,7 +1417,25 @@ func (e *engine) intrinsicBorderBoxWidthUncached(n *dom.Node, cbW float64) float
 		}
 	}
 	if repl, ok := e.replacedElem(n); ok {
-		iw, _ := replacedSize(n, repl, 0, 0, false, false)
+		var sh float64
+		hs := false
+		if st.Height.Unit != css.UnitAuto && st.Height.Unit != css.UnitPercent {
+			if v, vok := css.Resolve(st.Height, st.FontSize, 0); vok && v >= 0 {
+				if st.BoxSizing == "border-box" {
+					v = math.Max(0, v-pad[0]-pad[2]-bw[0]-bw[2])
+				}
+				sh, hs = v, true
+			}
+		}
+		iw, ih := replacedSize(n, repl, 0, sh, false, hs)
+		if st.MaxHeight.Unit != css.UnitAuto && st.MaxHeight.Unit != css.UnitPercent {
+			if mh, mok := css.Resolve(st.MaxHeight, st.FontSize, 0); mok && mh >= 0 && ih > mh && ih > 0 {
+				iw = iw * mh / ih
+			}
+		}
+		if n.Tag == "svg" && !hs && n.Get("width") == "" && n.Get("height") == "" && cbW > 0 && iw > cbW {
+			iw = cbW
+		}
 		return clamp(iw + chrome)
 	}
 	if (n.Tag == "input" || n.Tag == "textarea") && len(n.Children) == 0 {
@@ -2624,6 +2651,12 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 				}
 			}
 			w, h = replacedSize(n, img, sw, sh, ws, hs)
+		}
+		if n.Tag == "svg" && st.Width.Unit == css.UnitAuto && st.Height.Unit == css.UnitAuto && n.Get("width") == "" && n.Get("height") == "" && cbW > 0 && w > cbW {
+			if w > 0 {
+				h = h * cbW / w
+			}
+			w = cbW
 		}
 		if st.MaxWidth.Unit != css.UnitAuto {
 			if mw, ok := css.Resolve(st.MaxWidth, st.FontSize, cbW); ok && mw > 0 && w > mw {
