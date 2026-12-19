@@ -447,5 +447,18 @@ func (s *Service) handlers() map[string]Handler {
 			}
 			_ = st.Reply((&OKResult{Ok: true}).MarshalVT())
 		},
+		"autofill.apply_top": func(ctx context.Context, st *Stream) {
+			var applied bool
+			if err := s.do(ctx, func() {
+				items := s.session.AutofillSuggestions()
+				if len(items) > 0 {
+					applied = s.session.ApplyAutofill(items[0].Value)
+				}
+			}); err != nil {
+				_ = st.ReplyError(err)
+				return
+			}
+			_ = st.Reply((&OKResult{Ok: applied}).MarshalVT())
+		},
 	}
 }

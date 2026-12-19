@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -16,13 +17,15 @@ func TestAutofillSQLiteSecurity(t *testing.T) {
 	}
 	defer st.Close()
 
-	// 1. Verify 0600 file permissions on the SQLite database.
-	fi, err := os.Stat(dbPath)
-	if err != nil {
-		t.Fatalf("stat db: %v", err)
-	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Errorf("db permissions = %#o, want 0600", perm)
+	// 1. Verify 0600 file permissions on the SQLite database (POSIX hosts; Windows uses NTFS ACLs).
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(dbPath)
+		if err != nil {
+			t.Fatalf("stat db: %v", err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("db permissions = %#o, want 0600", perm)
+		}
 	}
 
 	// 2. Verify SQLite security PRAGMAs are active.

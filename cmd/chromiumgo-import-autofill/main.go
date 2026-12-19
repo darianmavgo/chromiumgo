@@ -13,7 +13,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/darianmavgo/chromiumgo/profiles"
 	"github.com/darianmavgo/chromiumgo/store"
@@ -40,8 +42,24 @@ var chromeFieldTypeNames = map[int]string{
 
 func defaultChromeBaseDir() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	switch runtime.GOOS {
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		if localAppData == "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		return filepath.Join(localAppData, "Google", "Chrome", "User Data")
+	case "linux":
+		return filepath.Join(home, ".config", "google-chrome")
+	default:
+		return filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	}
 }
+
+type setFlags []string
+
+func (s *setFlags) String() string     { return strings.Join(*s, ",") }
+func (s *setFlags) Set(v string) error { *s = append(*s, v); return nil }
 
 func isSensitiveField(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
@@ -244,7 +262,49 @@ func main() {
 	listProfs := flag.Bool("list-profiles", false, "list available local Chrome profiles with Web Data")
 	cgoProfile := flag.String("profile", "", "ChromiumGo profile directory (default ~/.chromiumgo)")
 	dryRun := flag.Bool("dry-run", false, "inspect and count entries without writing to ChromiumGo store")
+	var manualEntries setFlags
+	flag.Var(&manualEntries, "set", "manually insert non-secret autofill entry as name=value (repeatable)")
 	flag.Parse()
+
+	if len(manualEntries) > 0 {
+		profDir := profiles.Dir(*cgoProfile)
+		dbPath := filepath.Join(profDir, "chromiumgo.db")
+		st, err := store.Open(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "open ChromiumGo store %s: %v\n", dbPath, err)
+			os.Exit(1)
+		}
+		defer st.Close()
+		ctx := context.Background()
+		added := 0
+		now := time.Now().Unix()
+		for _, kv := range manualEntries {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				fmt.Fprintf(os.Stderr, "invalid --set %q (want name=value)\n", kv)
+				os.Exit(2)
+			}
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if store.IsSensitiveAutofill(k, v) {
+				fmt.Fprintf(os.Stderr, "refused sensitive autofill field %q\n", k)
+				continue
+			}
+			if err := st.UpsertAutofill(ctx, store.AutofillEntry{
+				Name:     k,
+				Value:    v,
+				Count:    10,
+				LastUsed: now,
+				Source:   "cli-set",
+			}); err != nil {
+				fmt.Fprintf(os.Stderr, "upsert %q: %v\n", k, err)
+				os.Exit(1)
+			}
+			added++
+		}
+		total, _ := st.AutofillCount(ctx)
+		fmt.Printf("Saved %d manual autofill entries into %s (%d total).\n", added, dbPath, total)
+		return
+	}
 
 	baseDir := defaultChromeBaseDir()
 	if *listProfs {

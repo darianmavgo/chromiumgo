@@ -793,6 +793,13 @@ namespace ChromiumGo.Win11
             bool alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
             bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
 
+            if (alt && (e.Key == Key.A || e.SystemKey == Key.A))
+            {
+                e.Handled = true;
+                ThreadPool.QueueUserWorkItem(_ => { try { _client.Call("autofill.apply_top", null); } catch { } });
+                return;
+            }
+
             if (ctrl && e.Key == Key.V)
             {
                 try
