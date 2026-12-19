@@ -653,7 +653,7 @@
     attachShadow(init = {}) {
       const e = ex(this);
       if (e.shadow) throw new DOMException("Shadow root cannot be created on a host which already hosts a shadow tree.", "NotSupportedError");
-      const s = wrap(D("createFragment"));
+      const s = wrap(D("attachShadow", this[ID]));
       Object.setPrototypeOf(s, ShadowRoot.prototype);
       s._host = this; s._mode = init.mode || "open";
       e.shadow = s;

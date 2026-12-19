@@ -36,6 +36,10 @@ type Node struct {
 	Children []*Node
 	// Content holds a <template>'s children, which are not in the tree.
 	Content *Node
+	// ShadowRoot holds an element's attached ShadowRoot fragment, if any.
+	ShadowRoot *Node
+	// ShadowHost points from a ShadowRoot fragment back to its host element.
+	ShadowHost *Node
 	// Owner is the document that created or adopted the node.
 	Owner *Node
 

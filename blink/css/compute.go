@@ -345,6 +345,19 @@ func (rs *RuleSet) ApplyDirtyNodes(nodes []*dom.Node, out map[*dom.Node]*Style) 
 		for _, c := range n.Children {
 			walk(c, next, curCanon)
 		}
+		if n.ShadowRoot != nil {
+			order := 0
+			shadowRules := Parse(UserAgent, OriginUA, &order)
+			n.ShadowRoot.Walk(func(sn *dom.Node) {
+				if sn.Type == dom.TypeElement && sn.Tag == "style" {
+					shadowRules = append(shadowRules, Parse(sn.TextContent(), OriginAuthor, &order)...)
+				}
+			})
+			srs := NewRuleSet(shadowRules)
+			for k, v := range srs.applyWithParent(n.ShadowRoot, next) {
+				out[k] = v
+			}
+		}
 	}
 
 	for _, dn := range nodes {
@@ -372,6 +385,10 @@ func (rs *RuleSet) ApplyDirtyNodes(nodes []*dom.Node, out map[*dom.Node]*Style) 
 // Apply computes a style for every element in doc using the indexed RuleSet
 // and ancestor-exact style sharing when no positional selectors are active.
 func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {
+	return rs.applyWithParent(doc, nil)
+}
+
+func (rs *RuleSet) applyWithParent(doc *dom.Node, rootParent *Style) map[*dom.Node]*Style {
 	out := map[*dom.Node]*Style{}
 	var cand []Rule
 	var share map[shareKey]shareEntry
@@ -388,7 +405,7 @@ func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {
 		next := parent
 		curCanon := parentCanon
 		if n.Type == dom.TypeElement {
-			shareable := share != nil && onlyClassOrEmpty(n)
+			shareable := share != nil && n.ShadowRoot == nil && onlyClassOrEmpty(n)
 			var sk shareKey
 			if shareable {
 				sk = shareKey{parentCanon: parentCanon, tag: n.Tag, class: n.Attr["class"]}
@@ -461,8 +478,21 @@ func (rs *RuleSet) Apply(doc *dom.Node) map[*dom.Node]*Style {
 		for _, c := range n.Children {
 			walk(c, next, curCanon)
 		}
+		if n.ShadowRoot != nil {
+			order := 0
+			shadowRules := Parse(UserAgent, OriginUA, &order)
+			n.ShadowRoot.Walk(func(sn *dom.Node) {
+				if sn.Type == dom.TypeElement && sn.Tag == "style" {
+					shadowRules = append(shadowRules, Parse(sn.TextContent(), OriginAuthor, &order)...)
+				}
+			})
+			srs := NewRuleSet(shadowRules)
+			for k, v := range srs.applyWithParent(n.ShadowRoot, next) {
+				out[k] = v
+			}
+		}
 	}
-	walk(doc, nil, 0)
+	walk(doc, rootParent, 0)
 	return out
 }
 

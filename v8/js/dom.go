@@ -384,6 +384,13 @@ func (d *DOM) call(a []any) (res any, err error) {
 		return d.ID(&dom.Node{Type: dom.TypeComment, Text: toStr(arg(0)), Owner: d.doc}), nil
 	case "createFragment":
 		return d.ID(&dom.Node{Type: dom.TypeFragment, Owner: d.doc}), nil
+	case "attachShadow":
+		frag := &dom.Node{Type: dom.TypeFragment, Owner: d.doc, ShadowHost: n}
+		if n != nil {
+			n.ShadowRoot = frag
+			d.host.Changed()
+		}
+		return d.ID(frag), nil
 	case "insert": // parent, child, ref
 		if err := n.InsertBefore(node(1), node(2)); err != nil {
 			return nil, asDOMError(err)

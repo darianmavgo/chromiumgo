@@ -806,7 +806,7 @@ func (e *engine) layoutPositioned(n *dom.Node, cbX, cbY, cbW, cbH float64) *Box 
 
 func (e *engine) layoutGrid(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW float64, absNodes *[]*dom.Node) float64 {
 	var items []*dom.Node
-	for _, c := range n.Children {
+	for _, c := range e.composedChildren(n) {
 		if c.Type != dom.TypeElement {
 			continue
 		}
@@ -1281,7 +1281,7 @@ func (e *engine) intrinsicBorderBoxWidthUncached(n *dom.Node, cbW float64) float
 	if st.Display == "flex" || st.Display == "inline-flex" {
 		isCol := st.FlexDirection == "column" || st.FlexDirection == "column-reverse"
 		var items []*dom.Node
-		for _, c := range n.Children {
+		for _, c := range e.composedChildren(n) {
 			if c.Type == dom.TypeElement {
 				cst := e.style(c)
 				if cst.Display == "none" || cst.Position == "absolute" || cst.Position == "fixed" {
@@ -1385,7 +1385,7 @@ func (e *engine) intrinsicInlineWidth(nodes []*dom.Node, cbW float64) float64 {
 
 func (e *engine) layoutFlex(b *Box, n *dom.Node, st *css.Style, contentX, contentY, contentW, specH float64, heightSet bool, absNodes *[]*dom.Node) float64 {
 	var items []*dom.Node
-	for _, c := range n.Children {
+	for _, c := range e.composedChildren(n) {
 		if c.Type == dom.TypeElement {
 			cst := e.style(c)
 			if cst.Display == "none" {
@@ -2110,6 +2110,55 @@ type segment struct {
 	inlines []*dom.Node
 }
 
+func shadowHostOf(n *dom.Node) *dom.Node {
+	for p := n; p != nil; p = p.Parent {
+		if p.ShadowHost != nil {
+			return p.ShadowHost
+		}
+	}
+	return nil
+}
+
+func (e *engine) composedChildren(n *dom.Node) []*dom.Node {
+	if n == nil {
+		return nil
+	}
+	if n.ShadowRoot != nil {
+		return expandShadowSlots(n.ShadowRoot.Children, n.Children)
+	}
+	if host := shadowHostOf(n); host != nil {
+		return expandShadowSlots(n.Children, host.Children)
+	}
+	return n.Children
+}
+
+func expandShadowSlots(shadowKids, lightKids []*dom.Node) []*dom.Node {
+	var out []*dom.Node
+	for _, c := range shadowKids {
+		if c.Type == dom.TypeElement && c.Tag == "slot" {
+			slotName := strings.TrimSpace(c.Get("name"))
+			matched := 0
+			for _, lc := range lightKids {
+				if lc.Type == dom.TypeElement {
+					if strings.TrimSpace(lc.Get("slot")) == slotName {
+						out = append(out, lc)
+						matched++
+					}
+				} else if slotName == "" && lc.Type == dom.TypeText && strings.TrimSpace(lc.Text) != "" {
+					out = append(out, lc)
+					matched++
+				}
+			}
+			if matched == 0 {
+				out = append(out, c.Children...)
+			}
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 func (e *engine) containsBlock(n *dom.Node) bool {
 	if n == nil || n.Type != dom.TypeElement {
 		return false
@@ -2117,7 +2166,7 @@ func (e *engine) containsBlock(n *dom.Node) bool {
 	if e.style(n).Display == "none" {
 		return false
 	}
-	for _, c := range n.Children {
+	for _, c := range e.composedChildren(n) {
 		if e.isBlock(c) || e.containsBlock(c) {
 			return true
 		}
@@ -2127,7 +2176,7 @@ func (e *engine) containsBlock(n *dom.Node) bool {
 
 func (e *engine) partition(n *dom.Node) []segment {
 	hasBlock := false
-	for _, c := range n.Children {
+	for _, c := range e.composedChildren(n) {
 		if e.isBlock(c) || e.containsBlock(c) {
 			hasBlock = true
 			break
@@ -2145,7 +2194,7 @@ func (e *engine) partition(n *dom.Node) []segment {
 	var addChildren func(parent *dom.Node)
 	addChildren = func(parent *dom.Node) {
 		closedDetails := parent.Type == dom.TypeElement && parent.Tag == "details" && !parent.HasAttr("open")
-		for _, c := range parent.Children {
+		for _, c := range e.composedChildren(parent) {
 			if closedDetails && (c.Type != dom.TypeElement || c.Tag != "summary") {
 				continue
 			}
@@ -2456,7 +2505,7 @@ func (e *engine) collectOne(n *dom.Node, cbW, cbH float64, out *[]atom) {
 		*out = append(*out, atom{kind: atomSpace, text: " ", st: st, face: face, advance: leadGap, node: n})
 	}
 	before := len(*out)
-	for _, c := range n.Children {
+	for _, c := range e.composedChildren(n) {
 		e.collectOne(c, cbW, cbH, out)
 	}
 	if trailGap > 0 && len(*out) > before && (*out)[len(*out)-1].kind != atomSpace {
